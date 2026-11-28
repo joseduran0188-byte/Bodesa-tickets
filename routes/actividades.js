@@ -51,8 +51,25 @@ function getSupabaseAdmin() {
 
 const ZONA_HORARIA = 'America/Mexico_City';
 
+// Las URLs firmadas duran una hora.
+// Se genera una URL nueva en cada solicitud.
+const VIGENCIA_URL_ADJUNTOS = 3600;
+
 function baseUrl(req) {
   return `/sesion/${encodeURIComponent(req.params.sessionToken)}/actividades`;
+}
+
+// ========================================
+// ENCABEZADOS PARA EVITAR CACHÉ DE ARCHIVOS
+// ========================================
+
+function configurarRespuestaArchivo(res) {
+  res.set({
+    'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0',
+    'Pragma': 'no-cache',
+    'Expires': '0',
+    'Surrogate-Control': 'no-store'
+  });
 }
 
 // ========================================
@@ -625,13 +642,11 @@ router.get('/', async (req, res) => {
         count: 'exact'
       });
 
-    // Filtro de categoría.
     consulta = aplicarFiltroCategoria(
       consulta,
       categoriaFiltro
     );
 
-    // Filtro de etiqueta.
     if (etiquetaFiltro) {
       consulta = consulta.filter(
         'operational_tags',
@@ -640,8 +655,6 @@ router.get('/', async (req, res) => {
       );
     }
 
-    // Filtro de actividades recibidas hoy.
-    // Se utiliza received_at porque representa la recepción del correo.
     let rangoHoy = null;
 
     if (periodoFiltro === 'hoy') {
@@ -719,8 +732,6 @@ router.get('/', async (req, res) => {
       totalActividades
     );
 
-    // El resumen general conserva el comportamiento original:
-    // se calcula sobre todas las actividades, no solo las de hoy.
     let resumenActividades = crearResumenVacio();
 
     try {
@@ -791,11 +802,8 @@ router.get('/', async (req, res) => {
         etiquetaFiltro,
         periodoFiltro,
         fechaFiltroHoy: rangoHoy?.fechaMexico || null,
-
-        // Enlaces para los botones del dashboard.
         urlHoy: construirUrlPeriodo(req, 'hoy'),
         urlTodas: construirUrlPeriodo(req, 'todas'),
-
         categoriasFiltro: CATEGORIAS_RESUMEN,
         etiquetasFiltro: ETIQUETAS_RESUMEN
       })
@@ -1382,7 +1390,7 @@ router.post('/:id/eliminar', requireAdmin, async (req, res) => {
     console.error('ERROR CANCELAR ACTIVIDAD:', err);
 
     return res.status(500).send(
-      'Error interno al cancelar actividad'
+      'Error interno al cancelar la actividad'
     );
   }
 });
@@ -1531,6 +1539,8 @@ router.get(
 
       const admin = getSupabaseAdmin();
 
+      // Genera una URL firmada nueva en cada solicitud.
+      // Vigencia: una hora.
       const {
         data: signed,
         error: signError
@@ -1538,7 +1548,7 @@ router.get(
         .from('activity-attachments')
         .createSignedUrl(
           att.file_path,
-          300,
+          VIGENCIA_URL_ADJUNTOS,
           {
             download: false
           }
@@ -1547,7 +1557,7 @@ router.get(
       if (signError || !signed?.signedUrl) {
         console.error(
           'ERROR AL GENERAR URL DE VISUALIZACIÓN:',
-          signError
+          signError?.message || 'URL firmada no generada'
         );
 
         return res.status(500).send(
@@ -1555,10 +1565,8 @@ router.get(
         );
       }
 
-      res.setHeader(
-        'Cache-Control',
-        'no-store, private'
-      );
+      // Evita reutilizar redirecciones antiguas.
+      configurarRespuestaArchivo(res);
 
       return res.redirect(
         302,
@@ -1626,6 +1634,8 @@ router.get(
 
       const admin = getSupabaseAdmin();
 
+      // Genera una URL firmada nueva en cada solicitud.
+      // Vigencia: una hora.
       const {
         data: signed,
         error: signError
@@ -1633,7 +1643,7 @@ router.get(
         .from('activity-attachments')
         .createSignedUrl(
           att.file_path,
-          300,
+          VIGENCIA_URL_ADJUNTOS,
           {
             download: att.file_name || true
           }
@@ -1642,7 +1652,7 @@ router.get(
       if (signError || !signed?.signedUrl) {
         console.error(
           'ERROR AL GENERAR URL DE DESCARGA:',
-          signError
+          signError?.message || 'URL firmada no generada'
         );
 
         return res.status(500).send(
@@ -1650,10 +1660,8 @@ router.get(
         );
       }
 
-      res.setHeader(
-        'Cache-Control',
-        'no-store, private'
-      );
+      // Evita reutilizar redirecciones antiguas.
+      configurarRespuestaArchivo(res);
 
       return res.redirect(
         302,
