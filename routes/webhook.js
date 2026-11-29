@@ -13,8 +13,10 @@ const router = express.Router();
 
 const BUCKET_ADJUNTOS = 'activity-attachments';
 const DIAGNOSTICO_WEBHOOK = true;
+
 const MAX_ADJUNTOS = 100;
 const MAX_ADJUNTO_BYTES = 3 * 1024 * 1024;
+const MAX_JSON_BYTES = Math.floor(3.2 * 1024 * 1024);
 
 const PRIORIDADES_VALIDAS = ['baja', 'media', 'alta', 'urgente'];
 
@@ -51,6 +53,7 @@ function getSupabaseAdmin() {
 
 function textoOpcional(value) {
   if (value === undefined || value === null) return null;
+
   const texto = String(value).trim();
   return texto || null;
 }
@@ -68,6 +71,7 @@ function validarSecreto(recibido) {
   const b = Buffer.from(esperado, 'utf8');
 
   if (a.length !== b.length) return false;
+
   return timingSafeEqual(a, b);
 }
 
@@ -75,7 +79,10 @@ function obtenerFecha(value) {
   if (!value) return new Date().toISOString();
 
   const fecha = new Date(value);
-  return Number.isNaN(fecha.getTime()) ? null : fecha.toISOString();
+
+  return Number.isNaN(fecha.getTime())
+    ? null
+    : fecha.toISOString();
 }
 
 function normalizarNombreArchivo(nombre) {
@@ -104,6 +111,24 @@ function normalizarContentId(value) {
     .trim() || null;
 }
 
+function esVerdadero(value) {
+  return value === true ||
+    value === 1 ||
+    String(value).toLowerCase() === 'true';
+}
+
+function validarTamanoSolicitud(payload) {
+  const bytes = Buffer.byteLength(
+    JSON.stringify(payload || {}),
+    'utf8'
+  );
+
+  return {
+    bytes,
+    valido: bytes <= MAX_JSON_BYTES
+  };
+}
+
 // ========================================
 // EXTRAER CUERPO DEL CORREO
 // ========================================
@@ -124,12 +149,14 @@ function obtenerContenidoCorreo(payload, tipo) {
         payload.body_html,
         payload.html_body,
         payload.bodyHtml,
+        payload.html,
         esHtml ? body.content : null
       ]
     : [
         payload.body_plain,
         payload.body_text,
         payload.bodyPlain,
+        payload.text,
         esTexto && !esHtml ? body.content : null,
         payload.body_preview,
         payload.observations
@@ -141,9 +168,7 @@ function obtenerContenidoCorreo(payload, tipo) {
     }
   }
 
-  if (typeof payload.body === 'string') {
-    return payload.body;
-  }
+  if (typeof body === 'string') return body;
 
   return null;
 }
@@ -216,8 +241,8 @@ function extraerRemitente(payload) {
 // ========================================
 
 function obtenerIdentificadorMensaje(payload) {
-  // El ID de Gmail es la clave de idempotencia.
-  // original_message_id se conserva sólo como dato de referencia.
+  // Gmail ID: clave de idempotencia.
+  // El InternetMessageId original se conserva como referencia.
   return textoOpcional(
     payload.gmail_message_id ||
     payload.message_id ||
@@ -246,10 +271,19 @@ function normalizarAdjunto(att) {
     att.contentID
   );
 
+  const disposition = String(
+    att.contentDisposition ??
+    att.ContentDisposition ??
+    att.content_disposition ??
+    att.disposition ??
+    ''
+  ).toLowerCase();
+
   const inlineDeclarado =
-    att.isInline === true ||
-    att.IsInline === true ||
-    att.is_inline === true;
+    esVerdadero(att.isInline) ||
+    esVerdadero(att.IsInline) ||
+    esVerdadero(att.is_inline) ||
+    disposition.startsWith('inline');
 
   return {
     name: textoOpcional(
@@ -272,7 +306,10 @@ function normalizarAdjunto(att) {
       att.type
     ),
 
-    // Un Content-ID real también identifica una parte relacionada.
+    contentDisposition: disposition || null,
+
+    // Un CID real o una disposición inline identifican
+    // una parte relacionada con el cuerpo del mensaje.
     isInline: inlineDeclarado || Boolean(contentId),
 
     contentId
@@ -313,7 +350,9 @@ function decodificarAdjunto(contenido) {
 
   const buffer = Buffer.from(completo, 'base64');
 
-  if (!buffer.length) throw new Error('Archivo vacío.');
+  if (!buffer.length) {
+    throw new Error('Archivo vacío.');
+  }
 
   if (
     buffer.toString('base64').replace(/=+$/, '') !== base64
@@ -322,7 +361,9 @@ function decodificarAdjunto(contenido) {
   }
 
   if (buffer.length > MAX_ADJUNTO_BYTES) {
-    throw new Error('El archivo supera el límite de 3 MB.');
+    throw new Error(
+      'El archivo supera el límite permitido de 3 MB.'
+    );
   }
 
   return buffer;
@@ -333,7 +374,9 @@ function decodificarAdjunto(contenido) {
 // ========================================
 
 function detectarMimePorFirma(buffer) {
-  if (!Buffer.isBuffer(buffer) || buffer.length < 4) return null;
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) {
+    return null;
+  }
 
   if (
     buffer[0] === 0xFF &&
@@ -342,6 +385,7 @@ function detectarMimePorFirma(buffer) {
   ) return 'image/jpeg';
 
   if (
+    buffer.length >= 8 &&
     buffer.subarray(0, 8).equals(Buffer.from([
       0x89, 0x50, 0x4E, 0x47,
       0x0D, 0x0A, 0x1A, 0x0A
@@ -435,7 +479,10 @@ function contarModelosExcel(attachments = []) {
     if (!att?.name || !att.contentBytes) continue;
 
     const extension = obtenerExtension(att.name);
-    if (!['xlsx', 'xlsm', 'xls'].includes(extension)) continue;
+
+    if (!['xlsx', 'xlsm', 'xls'].includes(extension)) {
+      continue;
+    }
 
     try {
       const buffer = decodificarAdjunto(att.contentBytes);
@@ -477,7 +524,9 @@ function contarModelosExcel(attachments = []) {
 
         for (let i = 0; i < Math.min(filas.length, 30); i++) {
           const indice = (filas[i] || []).findIndex(celda =>
-            encabezadosValidos.includes(normalizarEncabezado(celda))
+            encabezadosValidos.includes(
+              normalizarEncabezado(celda)
+            )
           );
 
           if (indice !== -1) {
@@ -498,7 +547,10 @@ function contarModelosExcel(attachments = []) {
         resultadoHoja.columna_codigo = columnaCodigo + 1;
 
         for (let i = filaEncabezado + 1; i < filas.length; i++) {
-          const valor = String(filas[i]?.[columnaCodigo] ?? '').trim();
+          const valor = String(
+            filas[i]?.[columnaCodigo] ?? ''
+          ).trim();
+
           if (!valor) continue;
 
           const codigo = normalizarEncabezado(valor);
@@ -510,6 +562,7 @@ function contarModelosExcel(attachments = []) {
           ) continue;
 
           const anterior = codigosArchivo.size;
+
           codigosArchivo.add(codigo);
           codigosUnicos.add(codigo);
 
@@ -564,7 +617,9 @@ async function obtenerAdjuntosExistentes(activityId) {
     .eq('activity_id', activityId);
 
   if (error) {
-    throw new Error('Error consultando adjuntos: ' + error.message);
+    throw new Error(
+      'Error consultando adjuntos: ' + error.message
+    );
   }
 
   return data || [];
@@ -581,6 +636,7 @@ async function objetoStorageCoincide(filePath, bufferEsperado) {
   if (error || !data) return false;
 
   const buffer = Buffer.from(await data.arrayBuffer());
+
   return buffer.equals(bufferEsperado);
 }
 
@@ -598,7 +654,7 @@ async function procesarAdjuntos(activityId, attachments = []) {
     errores: []
   };
 
-  let existentes = await obtenerAdjuntosExistentes(activityId);
+  const existentes = await obtenerAdjuntosExistentes(activityId);
   const utilizados = new Set();
 
   for (const original of attachments) {
@@ -607,7 +663,9 @@ async function procesarAdjuntos(activityId, attachments = []) {
 
     try {
       if (!att || !att.name || !att.contentBytes) {
-        throw new Error('Adjunto sin nombre o contenido Base64.');
+        throw new Error(
+          'Adjunto sin nombre o contenido Base64.'
+        );
       }
 
       const nombre = normalizarNombreArchivo(att.name);
@@ -643,7 +701,8 @@ async function procesarAdjuntos(activityId, attachments = []) {
 
       if (encontrado) continue;
 
-      storagePath = `${activityId}/${randomUUID()}.${obtenerExtension(nombre)}`;
+      storagePath =
+        `${activityId}/${randomUUID()}.${obtenerExtension(nombre)}`;
 
       const { error: uploadError } = await db.storage
         .from(BUCKET_ADJUNTOS)
@@ -654,13 +713,20 @@ async function procesarAdjuntos(activityId, attachments = []) {
         });
 
       if (uploadError) {
-        throw new Error('Error subiendo archivo: ' + uploadError.message);
+        throw new Error(
+          'Error subiendo archivo: ' + uploadError.message
+        );
       }
 
-      const verificado = await objetoStorageCoincide(storagePath, buffer);
+      const verificado = await objetoStorageCoincide(
+        storagePath,
+        buffer
+      );
 
       if (!verificado) {
-        throw new Error('El archivo almacenado no coincide con el original.');
+        throw new Error(
+          'El archivo almacenado no coincide con el original.'
+        );
       }
 
       const { data: metadata, error: insertError } = await db
@@ -686,7 +752,9 @@ async function procesarAdjuntos(activityId, attachments = []) {
         .single();
 
       if (insertError) {
-        throw new Error('Error guardando metadatos: ' + insertError.message);
+        throw new Error(
+          'Error guardando metadatos: ' + insertError.message
+        );
       }
 
       existentes.push(metadata);
@@ -698,6 +766,7 @@ async function procesarAdjuntos(activityId, attachments = []) {
         activityId,
         nombre,
         mimeType,
+        bytes: buffer.length,
         isInline: att.isInline,
         contentId: att.contentId
       });
@@ -710,12 +779,23 @@ async function procesarAdjuntos(activityId, attachments = []) {
         error: error.message
       });
 
-      console.error('ERROR GUARDANDO ADJUNTO:', att?.name, error.message);
+      console.error(
+        'ERROR GUARDANDO ADJUNTO:',
+        att?.name,
+        error.message
+      );
 
       if (storagePath) {
-        await db.storage
+        const { error: removeError } = await db.storage
           .from(BUCKET_ADJUNTOS)
           .remove([storagePath]);
+
+        if (removeError) {
+          console.error(
+            'ERROR LIMPIANDO ARCHIVO INCOMPLETO:',
+            removeError.message
+          );
+        }
       }
     }
   }
@@ -808,13 +888,23 @@ async function actualizarDatosCorreo(activityId, payload, datos) {
 
   if (Object.keys(actualizacion).length === 0) return true;
 
-  const { error } = await db
+  const { data, error } = await db
     .from('activities')
     .update(actualizacion)
-    .eq('id', activityId);
+    .eq('id', activityId)
+    .select('id')
+    .maybeSingle();
 
   if (error) {
     console.error('ERROR ACTUALIZANDO CORREO:', error);
+    return false;
+  }
+
+  if (!data?.id) {
+    console.error(
+      'No se confirmó la actualización de la actividad:',
+      activityId
+    );
     return false;
   }
 
@@ -856,7 +946,7 @@ function responderRecepcion({
 
     message: complete
       ? message
-      : 'Recepción incompleta. Se requiere reintento.',
+      : 'Recepción incompleta. El mensaje debe reintentarse.',
 
     attachments: {
       received,
@@ -869,8 +959,8 @@ function responderRecepcion({
       errores: attachments.errores
     },
 
-    history_registered: historyRegistered,
-    email_data_updated: emailDataUpdated,
+    history_registered: historyRegistered === true,
+    email_data_updated: emailDataUpdated === true,
 
     ...extra
   });
@@ -894,8 +984,8 @@ async function completarActividadExistente({
     datosCorreo
   );
 
-  // Aunque falle la actualización del correo, intentamos reparar
-  // los adjuntos y el historial. La respuesta seguirá incompleta.
+  // Aunque falle la actualización del correo, se intenta reparar
+  // historial y adjuntos. La respuesta no será completa.
   const resultadoAdjuntos = await procesarAdjuntos(
     activityId,
     attachments
@@ -916,6 +1006,11 @@ async function completarActividadExistente({
     .maybeSingle();
 
   if (error || !activity) {
+    console.error(
+      'ERROR RECUPERANDO ACTIVIDAD:',
+      error
+    );
+
     return res.status(500).json({
       ok: false,
       complete: false,
@@ -924,9 +1019,14 @@ async function completarActividadExistente({
     });
   }
 
+  const clasificacion = {
+    activity_type: activity.activity_type,
+    catalog_category: activity.catalog_category
+  };
+
   const historyRegistered = await asegurarHistorial(
     activityId,
-    activity,
+    clasificacion,
     Array.isArray(activity.operational_tags)
       ? activity.operational_tags
       : [],
@@ -963,6 +1063,11 @@ router.get('/diagnostico', (req, res) => {
         process.env.SUPABASE_SERVICE_ROLE_KEY
       )
     },
+    limites: {
+      max_json_bytes: MAX_JSON_BYTES,
+      max_adjunto_bytes: MAX_ADJUNTO_BYTES,
+      max_adjuntos: MAX_ADJUNTOS
+    },
     bucket: BUCKET_ADJUNTOS
   });
 });
@@ -975,6 +1080,37 @@ router.post('/capturas', async (req, res) => {
   try {
     const payload = req.body || {};
 
+    // 1. AUTENTICACIÓN
+
+    if (!validarSecreto(payload.secret)) {
+      return res.status(401).json({
+        ok: false,
+        complete: false,
+        error: 'No autorizado'
+      });
+    }
+
+    // 2. VALIDAR TAMAÑO TOTAL DEL JSON
+
+    const tamano = validarTamanoSolicitud(payload);
+
+    if (!tamano.valido) {
+      console.error('SOLICITUD EXCEDE LÍMITE JSON:', {
+        bytes: tamano.bytes,
+        maximo: MAX_JSON_BYTES
+      });
+
+      return res.status(413).json({
+        ok: false,
+        complete: false,
+        error: 'La solicitud supera el límite de 3.2 MB.',
+        request_bytes: tamano.bytes,
+        max_bytes: MAX_JSON_BYTES,
+        retryable: false,
+        action: 'Reducir el tamaño de los adjuntos antes de reenviar.'
+      });
+    }
+
     if (DIAGNOSTICO_WEBHOOK) {
       console.log('====== WEBHOOK RECIBIDO ======');
       console.log('Asunto:', payload.subject);
@@ -986,24 +1122,17 @@ router.post('/capturas', async (req, res) => {
       console.log('Remitente:', extraerRemitente(payload));
       console.log(
         'Adjuntos:',
-        Array.isArray(payload.attachments) ? payload.attachments.length : 0
+        Array.isArray(payload.attachments)
+          ? payload.attachments.length
+          : 0
       );
+      console.log('Tamaño JSON:', tamano.bytes);
       console.log('================================');
-    }
-
-    // 1. AUTENTICACIÓN
-
-    if (!validarSecreto(payload.secret)) {
-      return res.status(401).json({
-        ok: false,
-        complete: false,
-        error: 'No autorizado'
-      });
     }
 
     const db = getSupabaseAdmin();
 
-    // 2. ASUNTO
+    // 3. ASUNTO
 
     const title = textoOpcional(payload.subject);
 
@@ -1015,7 +1144,7 @@ router.post('/capturas', async (req, res) => {
       });
     }
 
-    // 3. IDENTIFICADORES
+    // 4. IDENTIFICADORES
 
     const messageId = obtenerIdentificadorMensaje(payload);
 
@@ -1035,7 +1164,7 @@ router.post('/capturas', async (req, res) => {
       payload.original_message_id || payload.originalMessageId
     );
 
-    // 4. FECHA
+    // 5. FECHA
 
     const receivedAt = obtenerFecha(payload.received_at);
 
@@ -1047,7 +1176,7 @@ router.post('/capturas', async (req, res) => {
       });
     }
 
-    // 5. CUERPO DEL CORREO
+    // 6. CUERPO DEL CORREO
 
     const bodyHtml = obtenerContenidoCorreo(payload, 'html');
     const bodyPlain = obtenerContenidoCorreo(payload, 'plain');
@@ -1059,11 +1188,11 @@ router.post('/capturas', async (req, res) => {
       originalMessageId
     };
 
-    // 6. REMITENTE
+    // 7. REMITENTE ORIGINAL
 
     const remitente = extraerRemitente(payload);
 
-    // 7. ADJUNTOS
+    // 8. ADJUNTOS
 
     const attachments = Array.isArray(payload.attachments)
       ? payload.attachments
@@ -1079,17 +1208,34 @@ router.post('/capturas', async (req, res) => {
 
     const adjuntosNormalizados = attachments.map(normalizarAdjunto);
 
-    for (const att of adjuntosNormalizados) {
+    for (let i = 0; i < adjuntosNormalizados.length; i++) {
+      const att = adjuntosNormalizados[i];
+
       if (!att || !att.name || !att.contentBytes) {
         return res.status(400).json({
           ok: false,
           complete: false,
-          error: 'Uno o más adjuntos tienen datos incompletos.'
+          error: `El adjunto ${i + 1} tiene datos incompletos.`,
+          attachment_index: i
+        });
+      }
+
+      // Validación anticipada del Base64 y del tamaño individual.
+      // Si excede 3 MB, no se crea una actividad nueva.
+      try {
+        decodificarAdjunto(att.contentBytes);
+      } catch (error) {
+        return res.status(413).json({
+          ok: false,
+          complete: false,
+          error: error.message,
+          attachment: att.name,
+          attachment_index: i
         });
       }
     }
 
-    // 8. BUSCAR DUPLICADO POR ID DE GMAIL
+    // 9. BUSCAR ACTIVIDAD EXISTENTE POR ID DE GMAIL
 
     const { data: existing, error: duplicateError } = await db
       .from('activities')
@@ -1101,7 +1247,7 @@ router.post('/capturas', async (req, res) => {
     if (duplicateError) throw duplicateError;
 
     if (existing) {
-      console.log('CORREO EXISTENTE:', existing.id);
+      console.log('CORREO EXISTENTE; SE COMPLETARÁ:', existing.id);
 
       return await completarActividadExistente({
         res,
@@ -1113,7 +1259,7 @@ router.post('/capturas', async (req, res) => {
       });
     }
 
-    // 9. CLASIFICACIÓN
+    // 10. CLASIFICACIÓN
 
     const bodyClasificacion =
       bodyPlain ||
@@ -1134,7 +1280,7 @@ router.post('/capturas', async (req, res) => {
       clasificacion.operational_tags
     ) ? clasificacion.operational_tags : [];
 
-    // 10. PRIORIDAD
+    // 11. PRIORIDAD
 
     const prioridadDetectada = detectarPrioridad({
       subject: title,
@@ -1152,9 +1298,11 @@ router.post('/capturas', async (req, res) => {
           ? prioridadRecibida
           : 'media';
 
-    // 11. EXCEL
+    // 12. EXCEL
 
-    const resultadoExcel = contarModelosExcel(adjuntosNormalizados);
+    const resultadoExcel = contarModelosExcel(
+      adjuntosNormalizados
+    );
 
     let quantity = resultadoExcel.quantity;
     let quantitySource = resultadoExcel.quantity_source;
@@ -1173,7 +1321,7 @@ router.post('/capturas', async (req, res) => {
       }
     }
 
-    // 12. CONSTRUIR ACTIVIDAD
+    // 13. CONSTRUIR ACTIVIDAD
 
     const activity = {
       source_type: 'outlook',
@@ -1212,7 +1360,7 @@ router.post('/capturas', async (req, res) => {
       received_at: receivedAt
     };
 
-    // 13. INSERTAR ACTIVIDAD
+    // 14. INSERTAR ACTIVIDAD
 
     const { data: created, error: insertError } = await db
       .from('activities')
@@ -1221,6 +1369,7 @@ router.post('/capturas', async (req, res) => {
       .single();
 
     if (insertError) {
+      // Protección adicional ante dos peticiones simultáneas.
       if (insertError.code === '23505') {
         const { data: duplicate, error: lookupError } = await db
           .from('activities')
@@ -1246,7 +1395,7 @@ router.post('/capturas', async (req, res) => {
       throw insertError;
     }
 
-    // 14. HISTORIAL
+    // 15. HISTORIAL
 
     const historyRegistered = await asegurarHistorial(
       created.id,
@@ -1255,7 +1404,7 @@ router.post('/capturas', async (req, res) => {
       quantity
     );
 
-    // 15. ARCHIVOS
+    // 16. ARCHIVOS
 
     const resultadoAdjuntos = await procesarAdjuntos(
       created.id,
@@ -1277,6 +1426,7 @@ router.post('/capturas', async (req, res) => {
     console.log('=======================');
 
     // La inserción inicial guardó los datos del correo.
+    // Si falla historial o cualquier adjunto, complete será false.
     return responderRecepcion({
       res,
       status: 201,
