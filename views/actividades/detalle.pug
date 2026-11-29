@@ -60,6 +60,28 @@ block content
                     p= activity.cancellation_reason || 'Sin motivo registrado'
 
         //- ========================================
+        //- CORREO ORIGINAL
+        //- ========================================
+
+        .form-card
+            h3
+                i.fa-solid.fa-envelope
+                |  Correo original
+
+            if activity.body_html || activity.body_plain
+                .correo-original-contenedor
+                    iframe.correo-original-frame(
+                        src=correoOriginalUrl
+                        title='Contenido original del correo'
+                        sandbox=''
+                        loading='lazy'
+                        referrerpolicy='no-referrer'
+                    )
+            else
+                p.text-muted
+                    | No se recibió el contenido original del correo.
+
+        //- ========================================
         //- ARCHIVOS ADJUNTOS
         //- ========================================
 

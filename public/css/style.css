@@ -1200,3 +1200,25 @@ footer {
     }
 }
 
+            .correo-original-contenedor {
+                width: 100%;
+                overflow: hidden;
+                border: 1px solid #ddd;
+                border-radius: 8px;
+                background: #fff;
+            }
+
+            .correo-original-frame {
+                display: block;
+                width: 100%;
+                min-height: 650px;
+                border: 0;
+                background: #fff;
+            }
+
+            @media (max-width: 600px) {
+                .correo-original-frame {
+                    min-height: 500px;
+                }
+            }
+

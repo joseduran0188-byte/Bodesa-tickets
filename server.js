@@ -52,6 +52,8 @@ express.urlencoded({
 })
 );
 
+// Express permite hasta 4 MB.
+// El webhook aplica adicionalmente su límite de 3.2 MB.
 app.use(
 express.json({
     limit: '4mb',
@@ -160,6 +162,7 @@ if (res.headersSent) {
 const status =
     Number(err.status || err.statusCode) || 500;
 
+  // Express rechazó el JSON por superar los 4 MB.
 if (
     status === 413 ||
     err.type === 'entity.too.large'
@@ -168,10 +171,12 @@ if (
     ok: false,
     complete: false,
     code: 'REQUEST_TOO_LARGE',
-    error: 'La solicitud supera el límite permitido de 4 MB.'
+    error: 'La solicitud supera el límite de recepción de Express (4 MB).',
+      max_request_bytes: 4 * 1024 * 1024
     });
 }
 
+  // JSON mal formado.
 if (
     status === 400 &&
     err.type === 'entity.parse.failed'
@@ -184,6 +189,7 @@ if (
     });
 }
 
+  // Codificación no compatible.
 if (err.type === 'encoding.unsupported') {
     return res.status(415).json({
     ok: false,
@@ -209,9 +215,9 @@ return res.status(
 if (require.main === module) {
 const PORT = process.env.PORT || 3000;
 
-    app.listen(PORT, () => {
+app.listen(PORT, () => {
     console.log(`Servidor iniciado en el puerto ${PORT}`);
-    });
+});
 }
 
 // ========================================

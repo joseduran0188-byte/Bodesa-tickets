@@ -72,6 +72,73 @@ function configurarRespuestaArchivo(res) {
   });
 }
 
+ // ========================================
+ // UTILIDADES PARA MOSTRAR EL CORREO ORIGINAL
+ // ========================================
+
+function normalizarContentId(value) {
+  return String(value || '')
+    .trim()
+    .replace(/^cid:/i, '')
+    .replace(/^<|>$/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+function escaparHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function extraerContenidoHtml(html) {
+  let documento = String(html || '');
+
+  // Recuperar los estilos que puedan encontrarse en el HEAD.
+  const estilos = [
+    ...documento.matchAll(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi)
+  ].map(match => match[0]).join('\n');
+
+  // Si existe BODY, utilizar su contenido.
+  const coincidenciaBody = documento.match(
+    /<body\b[^>]*>([\s\S]*?)<\/body\s*>/i
+  );
+
+  let contenido = coincidenciaBody
+    ? coincidenciaBody[1]
+    : documento;
+
+  // Retirar contenido activo y elementos que no necesitamos.
+  contenido = contenido
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe\s*>/gi, '')
+    .replace(/<object\b[^>]*>[\s\S]*?<\/object\s*>/gi, '')
+    .replace(/<embed\b[^>]*\/?>/gi, '')
+    .replace(/<form\b[^>]*>[\s\S]*?<\/form\s*>/gi, '')
+    .replace(/<base\b[^>]*\/?>/gi, '')
+    .replace(/<meta\b[^>]*\/?>/gi, '')
+    .replace(/<link\b[^>]*\/?>/gi, '');
+
+  // Eliminar manejadores de eventos.
+  contenido = contenido.replace(
+    /\s+on[a-z0-9_-]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi,
+    ''
+  );
+
+  // Evitar protocolos ejecutables.
+  contenido = contenido.replace(
+    /\s+(href|src|xlink:href)\s*=\s*(["'])\s*javascript:[\s\S]*?\2/gi,
+    ''
+  );
+
+  // Los estilos recuperados se conservan para mantener
+  // el formato original del correo.
+  return estilos + '\n' + contenido;
+}
+
 // ========================================
 // FECHA ACTUAL EN MÉXICO
 // ========================================
@@ -1057,6 +1124,246 @@ router.get('/tablero', async (req, res) => {
   }
 });
 
+ // ========================================
+ // VISOR DEL CORREO ORIGINAL
+ // ========================================
+
+router.get('/:id/correo-original', async (req, res) => {
+  try {
+    const activityId = req.params.id;
+
+    // 1. Consultar el correo original con el cliente
+    // autenticado, respetando los permisos existentes.
+    const {
+      data: activity,
+      error: activityError
+    } = await req.supabase
+      .from('activities')
+      .select('id, body_html, body_plain')
+      .eq('id', activityId)
+      .maybeSingle();
+
+    if (activityError) {
+      console.error(
+        'ERROR CONSULTANDO CORREO ORIGINAL:',
+        activityError
+      );
+
+      return res.status(500).send(
+        'No se pudo consultar el correo original.'
+      );
+    }
+
+    if (!activity) {
+      return res.status(404).send(
+        'Actividad no encontrada.'
+      );
+    }
+
+    // 2. Obtener el contenido.
+    let contenido = '';
+
+    if (
+      typeof activity.body_html === 'string' &&
+      activity.body_html.trim()
+    ) {
+      contenido = extraerContenidoHtml(
+        activity.body_html
+      );
+    } else if (
+      typeof activity.body_plain === 'string' &&
+      activity.body_plain.trim()
+    ) {
+      contenido = `
+        <pre style="
+          white-space:pre-wrap;
+          overflow-wrap:anywhere;
+          font-family:Arial,Helvetica,sans-serif;
+          font-size:14px;
+        ">${escaparHtml(activity.body_plain)}</pre>
+      `;
+    } else {
+      contenido = `
+        <p>No hay contenido original disponible.</p>
+      `;
+    }
+
+    // 3. Consultar adjuntos que tengan Content-ID.
+    const {
+      data: adjuntos,
+      error: attachmentsError
+    } = await req.supabase
+      .from('activity_attachments')
+      .select(`
+        id,
+        file_path,
+        content_id,
+        is_inline
+      `)
+      .eq('activity_id', activityId)
+      .not('content_id', 'is', null);
+
+    if (attachmentsError) {
+      console.error(
+        'ERROR CONSULTANDO IMÁGENES CID:',
+        attachmentsError
+      );
+
+      return res.status(500).send(
+        'No se pudieron consultar las imágenes del correo.'
+      );
+    }
+
+    // 4. Crear un mapa de Content-ID -> URL firmada.
+    const mapaCid = new Map();
+    const admin = getSupabaseAdmin();
+
+    for (const archivo of adjuntos || []) {
+      const cid = normalizarContentId(
+        archivo.content_id
+      );
+
+      if (!cid || !archivo.file_path) continue;
+
+      const {
+        data: signed,
+        error: signedError
+      } = await admin.storage
+        .from('activity-attachments')
+        .createSignedUrl(
+          archivo.file_path,
+          VIGENCIA_URL_ADJUNTOS,
+          { download: false }
+        );
+
+      if (signedError || !signed?.signedUrl) {
+        console.error(
+          'ERROR GENERANDO URL DE IMAGEN CID:',
+          cid,
+          signedError?.message
+        );
+
+        continue;
+      }
+
+      mapaCid.set(cid, signed.signedUrl);
+    }
+
+    // 5. Reemplazar las referencias CID que tengan
+    // un archivo realmente almacenado.
+    contenido = contenido.replace(
+      /cid:([^"'()\s<>]+)/gi,
+      (referencia, cidOriginal) => {
+        const cid = normalizarContentId(cidOriginal);
+        const url = mapaCid.get(cid);
+
+        if (!url) {
+          console.warn(
+            'REFERENCIA CID SIN ARCHIVO:',
+            cid
+          );
+
+          return '';
+        }
+
+        return url.replace(/&/g, '&amp;');
+      }
+    );
+
+    // 6. Construir documento aislado.
+    const supabaseUrl = process.env.SUPABASE_URL;
+
+    if (!supabaseUrl) {
+      throw new Error('Falta SUPABASE_URL.');
+    }
+
+    const supabaseOrigin = new URL(supabaseUrl).origin;
+
+    const documento = `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<style>
+  * {
+    box-sizing: border-box;
+  }
+
+  body {
+    margin: 0;
+    padding: 20px;
+    color: #222;
+    background: #fff;
+    font-family: Arial, Helvetica, sans-serif;
+    overflow-wrap: anywhere;
+  }
+
+  img {
+    max-width: 100%;
+    height: auto;
+  }
+
+  table {
+    max-width: 100%;
+  }
+
+  pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 600px) {
+    body {
+      padding: 12px;
+    }
+
+    table {
+      width: 100% !important;
+      max-width: 100% !important;
+    }
+  }
+</style>
+</head>
+<body>
+${contenido}
+</body>
+</html>`;
+
+    // 7. Evitar caché y restringir los recursos externos.
+    configurarRespuestaArchivo(res);
+
+    res.set({
+      'Content-Type': 'text/html; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+
+      'Content-Security-Policy':
+        `sandbox; ` +
+        `default-src 'none'; ` +
+        `img-src ${supabaseOrigin} data:; ` +
+        `style-src 'unsafe-inline'; ` +
+        `font-src 'none'; ` +
+        `media-src 'none'; ` +
+        `connect-src 'none'; ` +
+        `form-action 'none'; ` +
+        `base-uri 'none'; ` +
+        `frame-ancestors 'self'`
+    });
+
+    return res.status(200).send(documento);
+
+  } catch (err) {
+    console.error(
+      'ERROR MOSTRANDO CORREO ORIGINAL:',
+      err
+    );
+
+    return res.status(500).send(
+      'Error al mostrar el correo original.'
+    );
+  }
+});
 // ========================================
 // DETALLE DE ACTIVIDAD
 // ========================================
@@ -1115,12 +1422,14 @@ router.get('/:id', async (req, res) => {
     );
 
     return res.render(
-      'actividades/detalle',
-      renderData(req, {
-        title: activity.title,
-        activity
-      })
-    );
+  'actividades/detalle',
+  renderData(req, {
+    title: activity.title,
+    activity,
+    correoOriginalUrl:
+      `${baseUrl(req)}/${activity.id}/correo-original`
+  })
+);
 
   } catch (err) {
     console.error('ERROR DETALLE:', err);
