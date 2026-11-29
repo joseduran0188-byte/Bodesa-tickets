@@ -15,7 +15,9 @@ const BUCKET_ADJUNTOS = 'activity-attachments';
 const DIAGNOSTICO_WEBHOOK = true;
 
 const MAX_ADJUNTOS = 100;
-const MAX_ADJUNTO_BYTES = 3 * 1024 * 1024;
+
+// Debe coincidir con Code.gs.
+const MAX_ADJUNTO_BYTES = 2 * 1024 * 1024;
 const MAX_JSON_BYTES = Math.floor(3.2 * 1024 * 1024);
 
 const PRIORIDADES_VALIDAS = ['baja', 'media', 'alta', 'urgente'];
@@ -95,6 +97,7 @@ function normalizarNombreArchivo(nombre) {
 
 function obtenerExtension(nombre) {
   const partes = String(nombre || '').split('.');
+
   const extension = partes.length > 1
     ? partes.pop().toLowerCase().replace(/[^a-z0-9]/g, '')
     : '';
@@ -141,34 +144,61 @@ function obtenerContenidoCorreo(payload, tipo) {
     : '';
 
   const esHtml = contentType.includes('html');
-  const esTexto = contentType.includes('text') ||
+
+  const esTexto =
+    contentType.includes('text') ||
     contentType.includes('plain');
 
-  const candidatos = tipo === 'html'
-    ? [
-        payload.body_html,
-        payload.html_body,
-        payload.bodyHtml,
-        payload.html,
-        esHtml ? body.content : null
-      ]
-    : [
-        payload.body_plain,
-        payload.body_text,
-        payload.bodyPlain,
-        payload.text,
-        esTexto && !esHtml ? body.content : null,
-        payload.body_preview,
-        payload.observations
-      ];
+  if (tipo === 'html') {
+    const candidatosHtml = [
+      payload.body_html,
+      payload.html_body,
+      payload.bodyHtml,
+      payload.html,
+      esHtml && typeof body?.content === 'string'
+        ? body.content
+        : null
+    ];
 
-  for (const candidato of candidatos) {
-    if (typeof candidato === 'string' && candidato.trim()) {
+    for (const candidato of candidatosHtml) {
+      if (
+        typeof candidato === 'string' &&
+        candidato.trim()
+      ) {
+        return candidato;
+      }
+    }
+
+    // No se utiliza payload.body si es texto plano.
+    return null;
+  }
+
+  const candidatosTexto = [
+    payload.body_plain,
+    payload.body_text,
+    payload.bodyPlain,
+    payload.text,
+    esTexto && !esHtml && typeof body?.content === 'string'
+      ? body.content
+      : null,
+    payload.body_preview,
+    payload.observations
+  ];
+
+  for (const candidato of candidatosTexto) {
+    if (
+      typeof candidato === 'string' &&
+      candidato.trim()
+    ) {
       return candidato;
     }
   }
 
-  if (typeof body === 'string') return body;
+  // Compatibilidad con versiones anteriores de Code.gs,
+  // donde body se enviaba directamente como texto.
+  if (typeof body === 'string' && body.trim()) {
+    return body;
+  }
 
   return null;
 }
@@ -228,7 +258,9 @@ function extraerRemitente(payload) {
     }
   }
 
-  if (email) email = String(email).trim().toLowerCase();
+  if (email) {
+    email = String(email).trim().toLowerCase();
+  }
 
   return {
     name: textoOpcional(nombre),
@@ -241,8 +273,8 @@ function extraerRemitente(payload) {
 // ========================================
 
 function obtenerIdentificadorMensaje(payload) {
-  // Gmail ID: clave de idempotencia.
-  // El InternetMessageId original se conserva como referencia.
+  // Se prioriza el ID individual de Gmail.
+  // El InternetMessageId original se conserva aparte.
   return textoOpcional(
     payload.gmail_message_id ||
     payload.message_id ||
@@ -308,8 +340,7 @@ function normalizarAdjunto(att) {
 
     contentDisposition: disposition || null,
 
-    // Un CID real o una disposición inline identifican
-    // una parte relacionada con el cuerpo del mensaje.
+    // No se inventa CID ni inline.
     isInline: inlineDeclarado || Boolean(contentId),
 
     contentId
@@ -362,7 +393,9 @@ function decodificarAdjunto(contenido) {
 
   if (buffer.length > MAX_ADJUNTO_BYTES) {
     throw new Error(
-      'El archivo supera el límite permitido de 3 MB.'
+      `El archivo supera el límite permitido de ${
+        MAX_ADJUNTO_BYTES
+      } bytes (2 MiB).`
     );
   }
 
@@ -674,6 +707,9 @@ async function procesarAdjuntos(activityId, attachments = []) {
 
       let encontrado = false;
 
+      // Comprobación de idempotencia:
+      // si el mismo archivo ya existe y su contenido coincide,
+      // se considera guardado sin volver a subirlo.
       for (let i = 0; i < existentes.length; i++) {
         if (utilizados.has(i)) continue;
 
@@ -984,8 +1020,8 @@ async function completarActividadExistente({
     datosCorreo
   );
 
-  // Aunque falle la actualización del correo, se intenta reparar
-  // historial y adjuntos. La respuesta no será completa.
+  // Se intentan reparar adjuntos e historial aunque
+  // la actualización del cuerpo del correo falle.
   const resultadoAdjuntos = await procesarAdjuntos(
     activityId,
     attachments
@@ -1041,10 +1077,7 @@ async function completarActividadExistente({
     attachments: resultadoAdjuntos,
     historyRegistered,
     emailDataUpdated: datosActualizados,
-    message,
-    extra: {
-      email_data_updated: datosActualizados
-    }
+    message
   });
 }
 
@@ -1056,6 +1089,7 @@ router.get('/diagnostico', (req, res) => {
   return res.status(200).json({
     ok: true,
     webhook: 'activo',
+
     configuracion: {
       webhook_secret: Boolean(process.env.WEBHOOK_SECRET),
       supabase_url: Boolean(process.env.SUPABASE_URL),
@@ -1063,11 +1097,13 @@ router.get('/diagnostico', (req, res) => {
         process.env.SUPABASE_SERVICE_ROLE_KEY
       )
     },
+
     limites: {
       max_json_bytes: MAX_JSON_BYTES,
       max_adjunto_bytes: MAX_ADJUNTO_BYTES,
       max_adjuntos: MAX_ADJUNTOS
     },
+
     bucket: BUCKET_ADJUNTOS
   });
 });
@@ -1113,19 +1149,23 @@ router.post('/capturas', async (req, res) => {
 
     if (DIAGNOSTICO_WEBHOOK) {
       console.log('====== WEBHOOK RECIBIDO ======');
-      console.log('Asunto:', payload.subject);
+      console.log('Asunto:', payload.subject || '(Sin asunto)');
       console.log('Gmail ID:', Boolean(payload.gmail_message_id));
+
       console.log(
         'Thread ID:',
         Boolean(payload.thread_id || payload.gmail_thread_id)
       );
+
       console.log('Remitente:', extraerRemitente(payload));
+
       console.log(
         'Adjuntos:',
         Array.isArray(payload.attachments)
           ? payload.attachments.length
           : 0
       );
+
       console.log('Tamaño JSON:', tamano.bytes);
       console.log('================================');
     }
@@ -1133,14 +1173,16 @@ router.post('/capturas', async (req, res) => {
     const db = getSupabaseAdmin();
 
     // 3. ASUNTO
+    // Un mensaje sin asunto sí puede generar actividad.
 
-    const title = textoOpcional(payload.subject);
+    const title =
+      textoOpcional(payload.subject) || '(Sin asunto)';
 
-    if (!title || title.length > 500) {
+    if (title.length > 500) {
       return res.status(400).json({
         ok: false,
         complete: false,
-        error: 'Asunto obligatorio o demasiado largo.'
+        error: 'El asunto supera los 500 caracteres.'
       });
     }
 
@@ -1220,8 +1262,7 @@ router.post('/capturas', async (req, res) => {
         });
       }
 
-      // Validación anticipada del Base64 y del tamaño individual.
-      // Si excede 3 MB, no se crea una actividad nueva.
+      // Validación anticipada de Base64 y tamaño.
       try {
         decodificarAdjunto(att.contentBytes);
       } catch (error) {
@@ -1247,7 +1288,10 @@ router.post('/capturas', async (req, res) => {
     if (duplicateError) throw duplicateError;
 
     if (existing) {
-      console.log('CORREO EXISTENTE; SE COMPLETARÁ:', existing.id);
+      console.log(
+        'CORREO EXISTENTE; SE COMPLETARÁ:',
+        existing.id
+      );
 
       return await completarActividadExistente({
         res,
@@ -1274,7 +1318,9 @@ router.post('/capturas', async (req, res) => {
       attachments: adjuntosNormalizados
     };
 
-    const clasificacion = clasificarActividad(datosClasificacion);
+    const clasificacion = clasificarActividad(
+      datosClasificacion
+    );
 
     const operationalTags = Array.isArray(
       clasificacion.operational_tags
@@ -1369,7 +1415,8 @@ router.post('/capturas', async (req, res) => {
       .single();
 
     if (insertError) {
-      // Protección adicional ante dos peticiones simultáneas.
+      // Recuperación si otra petición insertó el mismo mensaje
+      // entre la consulta de duplicados y este INSERT.
       if (insertError.code === '23505') {
         const { data: duplicate, error: lookupError } = await db
           .from('activities')
@@ -1425,8 +1472,8 @@ router.post('/capturas', async (req, res) => {
     console.log('Historial:', historyRegistered);
     console.log('=======================');
 
-    // La inserción inicial guardó los datos del correo.
-    // Si falla historial o cualquier adjunto, complete será false.
+    // 17. RESPUESTA
+
     return responderRecepcion({
       res,
       status: 201,
@@ -1436,6 +1483,7 @@ router.post('/capturas', async (req, res) => {
       historyRegistered,
       emailDataUpdated: true,
       message: 'Actividad registrada correctamente.',
+
       extra: {
         activity_type: clasificacion.activity_type,
         catalog_category: clasificacion.catalog_category,
@@ -1477,6 +1525,7 @@ router.post('/capturas', async (req, res) => {
       ok: false,
       complete: false,
       error: 'Error interno del servidor',
+
       detail: process.env.NODE_ENV === 'development'
         ? error.message
         : undefined
