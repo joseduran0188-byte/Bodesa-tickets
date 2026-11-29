@@ -1188,7 +1188,11 @@ router.get('/:id/correo-original', async (req, res) => {
       `;
     }
 
-    // 3. Consultar adjuntos que tengan Content-ID.
+    
+    // 3. Consultar TODOS los adjuntos de la actividad.
+    // No excluir los que tengan content_id NULL:
+    // Outlook puede conservar el CID en el HTML,
+    // aunque el webhook no lo haya registrado.
     const {
       data: adjuntos,
       error: attachmentsError
@@ -1197,33 +1201,32 @@ router.get('/:id/correo-original', async (req, res) => {
       .select(`
         id,
         file_path,
+        file_name,
+        mime_type,
+        file_size,
         content_id,
         is_inline
       `)
-      .eq('activity_id', activityId)
-      .not('content_id', 'is', null);
+      .eq('activity_id', activityId);
 
     if (attachmentsError) {
       console.error(
-        'ERROR CONSULTANDO IMÁGENES CID:',
+        'ERROR CONSULTANDO ADJUNTOS DEL CORREO:',
         attachmentsError
       );
 
       return res.status(500).send(
-        'No se pudieron consultar las imágenes del correo.'
+        'No se pudieron consultar los adjuntos del correo.'
       );
     }
 
-    // 4. Crear un mapa de Content-ID -> URL firmada.
-    const mapaCid = new Map();
+    // 4. Generar URLs firmadas para los archivos.
     const admin = getSupabaseAdmin();
+    const mapaCid = new Map();
+    const urlsAdjuntos = [];
 
     for (const archivo of adjuntos || []) {
-      const cid = normalizarContentId(
-        archivo.content_id
-      );
-
-      if (!cid || !archivo.file_path) continue;
+      if (!archivo.file_path) continue;
 
       const {
         data: signed,
@@ -1238,35 +1241,121 @@ router.get('/:id/correo-original', async (req, res) => {
 
       if (signedError || !signed?.signedUrl) {
         console.error(
-          'ERROR GENERANDO URL DE IMAGEN CID:',
-          cid,
+          'ERROR GENERANDO URL DE ADJUNTO:',
+          archivo.file_name,
           signedError?.message
         );
 
         continue;
       }
 
-      mapaCid.set(cid, signed.signedUrl);
+      const url = signed.signedUrl;
+
+      urlsAdjuntos.push({
+        archivo,
+        url
+      });
+
+      const cid = normalizarContentId(
+        archivo.content_id
+      );
+
+      if (cid) {
+        mapaCid.set(cid, url);
+      }
     }
 
-    // 5. Reemplazar las referencias CID que tengan
-    // un archivo realmente almacenado.
+    // 5. Resolver referencias CID.
+    //
+    // Primero se utiliza el Content-ID registrado.
+    // Si no existe, se permite una asociación de respaldo
+    // únicamente cuando:
+    // - La referencia pertenece a una etiqueta IMG.
+    // - La etiqueta contiene size.
+    // - Existe exactamente una imagen almacenada
+    //   con ese mismo tamaño.
+    //
+    // No se relacionan archivos por nombre solamente.
+
+    const imagenes = urlsAdjuntos.filter(
+      ({ archivo }) => {
+        return String(
+          archivo.mime_type || ''
+        ).toLowerCase().startsWith('image/');
+      }
+    );
+
     contenido = contenido.replace(
-      /cid:([^"'()\s<>]+)/gi,
-      (referencia, cidOriginal) => {
-        const cid = normalizarContentId(cidOriginal);
-        const url = mapaCid.get(cid);
+      /<img\b[^>]*>/gi,
+      (etiquetaImg) => {
+        const coincidenciaSrc = etiquetaImg.match(
+          /\bsrc\s*=\s*(["'])\s*cid:([^"']+)\1/i
+        );
 
-        if (!url) {
-          console.warn(
-            'REFERENCIA CID SIN ARCHIVO:',
-            cid
-          );
-
-          return '';
+        if (!coincidenciaSrc) {
+          return etiquetaImg;
         }
 
-        return url.replace(/&/g, '&amp;');
+        const cid = normalizarContentId(
+          coincidenciaSrc[2]
+        );
+
+        // Prioridad: asociación directa por Content-ID.
+        let url = mapaCid.get(cid);
+
+        if (!url) {
+          const coincidenciaSize = etiquetaImg.match(
+            /\bsize\s*=\s*(["']?)(\d+)\1/i
+          );
+
+          const sizeEsperado = coincidenciaSize
+            ? Number(coincidenciaSize[2])
+            : null;
+
+          if (sizeEsperado !== null) {
+            const candidatas = imagenes.filter(
+              ({ archivo }) => {
+                return Number(archivo.file_size) === sizeEsperado;
+              }
+            );
+
+            if (candidatas.length === 1) {
+              url = candidatas[0].url;
+
+              console.info(
+                'IMAGEN CID ASOCIADA POR TAMAÑO:',
+                {
+                  cid,
+                  file_name: candidatas[0].archivo.file_name,
+                  file_size: sizeEsperado
+                }
+              );
+            } else {
+              console.warn(
+                'NO SE PUDO ASOCIAR IMAGEN CID:',
+                {
+                  cid,
+                  sizeEsperado,
+                  coincidencias: candidatas.length
+                }
+              );
+            }
+          }
+        }
+
+        if (!url) {
+          // No borrar el CID. Así se conserva la referencia
+          // original para diagnóstico.
+          return etiquetaImg;
+        }
+
+        // Sustituir únicamente el valor de src.
+        const urlSegura = url.replace(/&/g, '&amp;');
+
+        return etiquetaImg.replace(
+          coincidenciaSrc[0],
+          `src="${urlSegura}"`
+        );
       }
     );
 

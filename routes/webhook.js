@@ -1,4 +1,3 @@
-
 const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
 const XLSX = require('xlsx');
@@ -23,13 +22,11 @@ const BUCKET_ADJUNTOS = 'activity-attachments';
 const DIAGNOSTICO_WEBHOOK = true;
 
 const MAX_ADJUNTOS = 100;
-
-// Límite del flujo anterior Base64.
 const MAX_ADJUNTO_BYTES = 2 * 1024 * 1024;
 const MAX_JSON_BYTES = Math.floor(3.2 * 1024 * 1024);
-
-// Límite del flujo nuevo de carga directa.
 const MAX_ADJUNTO_DIRECT_BYTES = 50 * 1024 * 1024;
+
+const MAX_TUS_CHUNK_BYTES = 6 * 1024 * 1024;
 
 const PRIORIDADES_VALIDAS = [
   'baja',
@@ -83,7 +80,9 @@ function validarSecreto(recibido) {
     typeof recibido !== 'string' ||
     typeof esperado !== 'string' ||
     !esperado
-  ) return false;
+  ) {
+    return false;
+  }
 
   const a = Buffer.from(recibido, 'utf8');
   const b = Buffer.from(esperado, 'utf8');
@@ -128,6 +127,13 @@ function normalizarContentId(value) {
   return cid
     .replace(/^<|>$/g, '')
     .trim() || null;
+}
+
+function normalizarMime(value) {
+  return String(value || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
 }
 
 function esVerdadero(value) {
@@ -432,7 +438,9 @@ function detectarMimePorFirma(buffer) {
     buffer[0] === 0xFF &&
     buffer[1] === 0xD8 &&
     buffer[2] === 0xFF
-  ) return 'image/jpeg';
+  ) {
+    return 'image/jpeg';
+  }
 
   if (
     buffer.length >= 8 &&
@@ -440,7 +448,9 @@ function detectarMimePorFirma(buffer) {
       0x89, 0x50, 0x4E, 0x47,
       0x0D, 0x0A, 0x1A, 0x0A
     ]))
-  ) return 'image/png';
+  ) {
+    return 'image/png';
+  }
 
   const firma = buffer.subarray(0, 6).toString('ascii');
 
@@ -451,7 +461,9 @@ function detectarMimePorFirma(buffer) {
   if (
     buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
     buffer.subarray(8, 12).toString('ascii') === 'WEBP'
-  ) return 'image/webp';
+  ) {
+    return 'image/webp';
+  }
 
   if (buffer.subarray(0, 5).toString('ascii') === '%PDF-') {
     return 'application/pdf';
@@ -608,7 +620,9 @@ function analizarBuffersExcel(archivos = []) {
             !codigo ||
             ['CODIGOSAP', 'TOTAL', 'NA', 'NC', 'SC'].includes(codigo) ||
             !/\d/.test(codigo)
-          ) continue;
+          ) {
+            continue;
+          }
 
           const anterior = codigosArchivo.size;
 
@@ -785,9 +799,12 @@ async function procesarAdjuntos(activityId, attachments = []) {
         if (
           existente.file_name !== nombre ||
           Number(existente.file_size) !== buffer.length ||
-          Boolean(existente.is_inline) !== att.isInline ||
+          normalizarMime(existente.mime_type) !== normalizarMime(mimeType) ||
+          Boolean(existente.is_inline) !== Boolean(att.isInline) ||
           normalizarContentId(existente.content_id) !== att.contentId
-        ) continue;
+        ) {
+          continue;
+        }
 
         const coincide = await objetoStorageCoincide(
           existente.file_path,
@@ -855,9 +872,6 @@ async function procesarAdjuntos(activityId, attachments = []) {
         .single();
 
       if (insertError) {
-        // IMPORTANTE:
-        // No se elimina el archivo de Storage.
-        // Se conserva para poder recuperarlo o registrarlo después.
         throw new Error(
           'Archivo almacenado, pero falló el registro de metadatos: ' +
           insertError.message
@@ -979,13 +993,23 @@ async function actualizarDatosCorreo(activityId, payload, datos) {
     actualizacion.requester_email = remitente.email;
   }
 
+  console.log('VERIFICACIÓN REMITENTE RECIBIDO:', {
+    activityId,
+    requester_name: remitente.name,
+    requester_email: remitente.email,
+    campos_actualizados: {
+      requester_name: Boolean(actualizacion.requester_name),
+      requester_email: Boolean(actualizacion.requester_email)
+    }
+  });
+
   if (Object.keys(actualizacion).length === 0) return true;
 
   const { data, error } = await db
     .from('activities')
     .update(actualizacion)
     .eq('id', activityId)
-    .select('id')
+    .select('id, requester_name, requester_email')
     .maybeSingle();
 
   if (error) {
@@ -1001,7 +1025,16 @@ async function actualizarDatosCorreo(activityId, payload, datos) {
     return false;
   }
 
-  return true;
+  console.log('REMITENTE GUARDADO Y CONFIRMADO:', {
+    activityId: data.id,
+    requester_name: data.requester_name,
+    requester_email: data.requester_email
+  });
+
+  return Boolean(
+    (!remitente.name || data.requester_name === remitente.name) &&
+    (!remitente.email || data.requester_email === remitente.email)
+  );
 }
 
 // ========================================
@@ -1181,7 +1214,13 @@ function construirDatosActividad(payload) {
   };
 }
 
-function construirClasificacion(payload, title, bodyPlain, bodyHtml, attachments) {
+function construirClasificacion(
+  payload,
+  title,
+  bodyPlain,
+  bodyHtml,
+  attachments
+) {
   const bodyClasificacion =
     bodyPlain ||
     payload.body_preview ||
@@ -1228,12 +1267,20 @@ function obtenerCantidadPayload(payload) {
     payload.quantity === undefined ||
     payload.quantity === null ||
     String(payload.quantity).trim() === ''
-  ) return { quantity: null, quantitySource: null };
+  ) {
+    return {
+      quantity: null,
+      quantitySource: null
+    };
+  }
 
   const cantidad = Number(payload.quantity);
 
   if (!Number.isInteger(cantidad) || cantidad < 0) {
-    return { quantity: null, quantitySource: null };
+    return {
+      quantity: null,
+      quantitySource: null
+    };
   }
 
   return {
@@ -1255,7 +1302,10 @@ async function buscarActividadPorMensaje(messageId) {
   return data || null;
 }
 
-async function crearORecuperarActividad(payload, attachmentsForClassification = []) {
+async function crearORecuperarActividad(
+  payload,
+  attachmentsForClassification = []
+) {
   const db = getSupabaseAdmin();
 
   const datos = construirDatosActividad(payload);
@@ -1287,8 +1337,7 @@ async function crearORecuperarActividad(payload, attachmentsForClassification = 
   const {
     clasificacion,
     operationalTags,
-    priority,
-    bodyClasificacion
+    priority
   } = construirClasificacion(
     payload,
     datos.title,
@@ -1401,9 +1450,7 @@ function normalizarElementoManifest(item, index) {
   }
 
   if (size > MAX_ADJUNTO_DIRECT_BYTES) {
-    throw new Error(
-      `${name} supera el límite de 50 MB.`
-    );
+    throw new Error(`${name} supera el límite de 50 MB.`);
   }
 
   if (!validarSha256(sha256)) {
@@ -1431,7 +1478,12 @@ function normalizarElementoManifest(item, index) {
 
   const isInline =
     esVerdadero(item.isInline) ||
-    esVerdadero(item.is_inline);
+    esVerdadero(item.is_inline) ||
+    Boolean(
+      (contentDisposition &&
+        contentDisposition.toLowerCase().startsWith('inline')) ||
+      contentId
+    );
 
   const contentType = textoOpcional(
     item.contentType ||
@@ -1469,7 +1521,6 @@ function obtenerManifest(payload) {
   }
 
   const normalizados = manifest.map(normalizarElementoManifest);
-
   const indices = new Set();
 
   for (const item of normalizados) {
@@ -1485,6 +1536,10 @@ function obtenerManifest(payload) {
   return normalizados;
 }
 
+// ========================================
+// CONFIGURACIÓN TUS
+// ========================================
+
 function obtenerHostTus() {
   const supabaseUrl = process.env.SUPABASE_URL;
 
@@ -1495,17 +1550,12 @@ function obtenerHostTus() {
   const parsed = new URL(supabaseUrl);
   const host = parsed.hostname;
 
-  // Supabase estándar:
-  // https://PROJECT_REF.supabase.co
-  // -> https://PROJECT_REF.storage.supabase.co
   if (host.endsWith('.supabase.co')) {
     const projectRef = host.split('.')[0];
 
     return `https://${projectRef}.storage.supabase.co/storage/v1/upload/resumable`;
   }
 
-  // Para instalaciones con dominio personalizado,
-  // el endpoint TUS debe configurarse explícitamente.
   if (process.env.SUPABASE_TUS_ENDPOINT) {
     return process.env.SUPABASE_TUS_ENDPOINT;
   }
@@ -1513,6 +1563,83 @@ function obtenerHostTus() {
   throw new Error(
     'No se pudo determinar el endpoint TUS. Configura SUPABASE_TUS_ENDPOINT.'
   );
+}
+
+function validarUrlSesionTus(sessionUrl) {
+  if (
+    typeof sessionUrl !== 'string' ||
+    !sessionUrl.trim()
+  ) {
+    throw new Error('Falta la URL de la sesión TUS.');
+  }
+
+  let url;
+  let base;
+
+  try {
+    url = new URL(sessionUrl);
+    base = new URL(obtenerHostTus());
+  } catch (_) {
+    throw new Error('La URL de la sesión TUS no es válida.');
+  }
+
+  if (
+    url.protocol !== 'https:' ||
+    url.origin !== base.origin ||
+    url.username ||
+    url.password
+  ) {
+    throw new Error('La URL de la sesión TUS no está autorizada.');
+  }
+
+  const basePath = base.pathname.replace(/\/+$/, '');
+
+  if (
+    !url.pathname.startsWith(basePath + '/') ||
+    url.pathname.length <= basePath.length + 1
+  ) {
+    throw new Error('La ruta de la sesión TUS no está autorizada.');
+  }
+
+  return url.toString();
+}
+
+async function consultarOffsetTus(sessionUrl) {
+  const url = validarUrlSesionTus(sessionUrl);
+
+  const respuesta = await fetch(url, {
+    method: 'HEAD',
+    headers: {
+      'Tus-Resumable': '1.0.0',
+      'Cache-Control': 'no-cache'
+    },
+    redirect: 'manual'
+  });
+
+  if (!respuesta.ok) {
+    throw new Error(
+      `Supabase no pudo consultar la sesión TUS. HTTP ${respuesta.status}.`
+    );
+  }
+
+  const offsetHeader = respuesta.headers.get('Upload-Offset');
+
+  if (
+    offsetHeader === null ||
+    !/^\d+$/.test(offsetHeader)
+  ) {
+    throw new Error(
+      'Supabase no devolvió un Upload-Offset válido.'
+    );
+  }
+
+  const offset = Number(offsetHeader);
+
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw new Error('El Upload-Offset está fuera de rango.');
+  }
+
+  return offset;
 }
 
 function construirRutaPermanente(activityId, item) {
@@ -1552,7 +1679,6 @@ router.post('/preparar-adjuntos', async (req, res) => {
 
     const manifest = obtenerManifest(payload);
 
-    // La clasificación usa nombres y metadatos, nunca Base64.
     const attachmentsForClassification = manifest.map(item => ({
       name: item.name,
       filename: item.name,
@@ -1613,13 +1739,19 @@ router.post('/preparar-adjuntos', async (req, res) => {
         signedUrl: data.signedUrl,
         token: data.token,
 
-        uploadMethod: item.size > 6 * 1024 * 1024
+        uploadMethod: item.size > MAX_TUS_CHUNK_BYTES
           ? 'tus'
           : 'signed'
       });
     }
 
-    const tusEndpoint = obtenerHostTus();
+    const necesitaTus = uploads.some(
+      archivo => archivo.uploadMethod === 'tus'
+    );
+
+    const tusEndpoint = necesitaTus
+      ? obtenerHostTus()
+      : null;
 
     console.log('CARGA DIRECTA PREPARADA:', {
       activityId,
@@ -1640,7 +1772,7 @@ router.post('/preparar-adjuntos', async (req, res) => {
       tus_endpoint: tusEndpoint,
 
       max_file_bytes: MAX_ADJUNTO_DIRECT_BYTES,
-      tus_chunk_bytes: 6 * 1024 * 1024,
+      tus_chunk_bytes: MAX_TUS_CHUNK_BYTES,
 
       uploads
     });
@@ -1652,6 +1784,56 @@ router.post('/preparar-adjuntos', async (req, res) => {
       ok: false,
       complete: false,
       error: 'No se pudo preparar la carga de archivos.',
+      detail: process.env.NODE_ENV === 'development'
+        ? error.message
+        : undefined
+    });
+  }
+});
+
+// ========================================
+// CONSULTAR OFFSET TUS
+// POST /consultar-tus-offset
+// ========================================
+
+router.post('/consultar-tus-offset', async (req, res) => {
+  try {
+    const payload = req.body || {};
+
+    if (!validarSecreto(payload.secret)) {
+      return res.status(401).json({
+        ok: false,
+        error: 'No autorizado.'
+      });
+    }
+
+    const sessionUrl = textoOpcional(
+      payload.session_url || payload.sessionUrl
+    );
+
+    if (!sessionUrl) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Falta session_url.'
+      });
+    }
+
+    const offset = await consultarOffsetTus(sessionUrl);
+
+    return res.status(200).json({
+      ok: true,
+      offset
+    });
+
+  } catch (error) {
+    console.error(
+      'ERROR CONSULTANDO OFFSET TUS:',
+      error.message
+    );
+
+    return res.status(500).json({
+      ok: false,
+      error: 'No se pudo consultar el avance de la carga TUS.',
       detail: process.env.NODE_ENV === 'development'
         ? error.message
         : undefined
@@ -1689,6 +1871,17 @@ router.post('/finalizar-captura', async (req, res) => {
       });
     }
 
+    const messageId = obtenerIdentificadorMensaje(payload);
+
+    if (!messageId) {
+      return res.status(400).json({
+        ok: false,
+        complete: false,
+        activity_id: activityId,
+        error: 'Falta el identificador del mensaje que se está finalizando.'
+      });
+    }
+
     const manifest = obtenerManifest(payload);
     const db = getSupabaseAdmin();
 
@@ -1709,12 +1902,21 @@ router.post('/finalizar-captura', async (req, res) => {
 
     if (activityError) throw activityError;
 
-    if (!activity) {
-      return res.status(404).json({
+    if (!activity || activity.source_type !== 'outlook') {
+      return res.status(400).json({
         ok: false,
         complete: false,
         activity_id: activityId,
-        error: 'No se encontró la actividad.'
+        error: 'La actividad no existe o no corresponde a una recepción de Outlook.'
+      });
+    }
+
+    if (activity.source_email_id !== messageId) {
+      return res.status(409).json({
+        ok: false,
+        complete: false,
+        activity_id: activityId,
+        error: 'El identificador del correo no coincide con el de la actividad.'
       });
     }
 
@@ -1770,8 +1972,6 @@ router.post('/finalizar-captura', async (req, res) => {
     }
 
     // 2. REGISTRAR METADATOS SIN DUPLICAR.
-    // La tabla existente no tiene content_disposition;
-    // se conservan is_inline y content_id en sus columnas actuales.
 
     const existentes = await obtenerAdjuntosExistentes(
       activityId
@@ -1786,7 +1986,13 @@ router.post('/finalizar-captura', async (req, res) => {
         if (existente) {
           if (
             Number(existente.file_size) !== archivo.size ||
-            existente.file_name !== archivo.name
+            existente.file_name !== archivo.name ||
+            normalizarMime(existente.mime_type) !==
+              normalizarMime(archivo.mimeType) ||
+            Boolean(existente.is_inline) !==
+              Boolean(archivo.isInline) ||
+            normalizarContentId(existente.content_id) !==
+              normalizarContentId(archivo.contentId)
           ) {
             throw new Error(
               'Ya existe un registro con la misma ruta, pero sus metadatos no coinciden.'
@@ -1820,7 +2026,6 @@ router.post('/finalizar-captura', async (req, res) => {
           .single();
 
         if (error) {
-          // El objeto permanece guardado en Storage.
           throw new Error(
             'El archivo está en Storage, pero falló el registro de metadatos: ' +
             error.message
@@ -1922,6 +2127,7 @@ router.post('/finalizar-captura', async (req, res) => {
 
     console.log('====== FINALIZACIÓN CARGA DIRECTA ======');
     console.log('Actividad:', activityId);
+    console.log('Mensaje:', messageId);
     console.log('Archivos recibidos:', received);
     console.log('Archivos verificados y registrados:', stored);
     console.log('Errores:', failed);
@@ -1986,6 +2192,7 @@ router.get('/diagnostico', (req, res) => {
     endpoints: {
       legacy: '/capturas',
       preparar_adjuntos: '/preparar-adjuntos',
+      consultar_tus_offset: '/consultar-tus-offset',
       finalizar_captura: '/finalizar-captura'
     },
 
@@ -2005,7 +2212,7 @@ router.get('/diagnostico', (req, res) => {
       max_adjunto_legacy_bytes: MAX_ADJUNTO_BYTES,
       max_adjunto_direct_bytes: MAX_ADJUNTO_DIRECT_BYTES,
       max_adjuntos: MAX_ADJUNTOS,
-      tus_chunk_bytes: 6 * 1024 * 1024
+      tus_chunk_bytes: MAX_TUS_CHUNK_BYTES
     },
 
     bucket: BUCKET_ADJUNTOS,
@@ -2212,8 +2419,7 @@ router.post('/capturas', async (req, res) => {
     const {
       clasificacion,
       operationalTags,
-      priority,
-      bodyClasificacion
+      priority
     } = construirClasificacion(
       payload,
       title,
