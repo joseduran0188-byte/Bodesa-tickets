@@ -3,10 +3,7 @@ const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
 const XLSX = require('xlsx');
 
-const {
-  randomUUID,
-  timingSafeEqual
-} = require('crypto');
+const { randomUUID, timingSafeEqual } = require('crypto');
 
 const {
   clasificarActividad,
@@ -18,20 +15,17 @@ const router = express.Router();
 const BUCKET_ADJUNTOS = 'activity-attachments';
 const DIAGNOSTICO_WEBHOOK = true;
 
-const PRIORIDADES_VALIDAS = [
-  'baja',
-  'media',
-  'alta',
-  'urgente'
-];
-
 const MAX_ADJUNTOS = 100;
 const MAX_ADJUNTO_BYTES = 3 * 1024 * 1024;
+
+const PRIORIDADES_VALIDAS = [
+  'baja', 'media', 'alta', 'urgente'
+];
 
 let supabaseAdmin = null;
 
 // ========================================
-// CLIENTE ADMINISTRATIVO DE SUPABASE
+// SUPABASE
 // ========================================
 
 function getSupabaseAdmin() {
@@ -41,9 +35,7 @@ function getSupabaseAdmin() {
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
   if (!url || !key) {
-    throw new Error(
-      'Faltan SUPABASE_URL o SUPABASE_SERVICE_ROLE_KEY.'
-    );
+    throw new Error('Faltan credenciales de Supabase.');
   }
 
   supabaseAdmin = createClient(url, key, {
@@ -58,11 +50,13 @@ function getSupabaseAdmin() {
 }
 
 // ========================================
-// UTILIDADES GENERALES
+// UTILIDADES
 // ========================================
 
 function textoOpcional(value) {
-  const texto = String(value ?? '').trim();
+  if (value === undefined || value === null) return null;
+
+  const texto = String(value).trim();
   return texto || null;
 }
 
@@ -73,9 +67,7 @@ function validarSecreto(recibido) {
     typeof recibido !== 'string' ||
     typeof esperado !== 'string' ||
     !esperado
-  ) {
-    return false;
-  }
+  ) return false;
 
   const a = Buffer.from(recibido, 'utf8');
   const b = Buffer.from(esperado, 'utf8');
@@ -90,21 +82,9 @@ function obtenerFecha(value) {
 
   const fecha = new Date(value);
 
-  if (Number.isNaN(fecha.getTime())) {
-    return null;
-  }
-
-  return fecha.toISOString();
-}
-
-function obtenerExtension(nombre) {
-  const partes = String(nombre || '').split('.');
-
-  const extension = partes.length > 1
-    ? partes.pop().toLowerCase().replace(/[^a-z0-9]/g, '')
-    : '';
-
-  return extension || 'bin';
+  return Number.isNaN(fecha.getTime())
+    ? null
+    : fecha.toISOString();
 }
 
 function normalizarNombreArchivo(nombre) {
@@ -115,27 +95,131 @@ function normalizarNombreArchivo(nombre) {
     .slice(0, 255) || 'archivo';
 }
 
+function obtenerExtension(nombre) {
+  const partes = String(nombre || '').split('.');
+  const extension = partes.length > 1
+    ? partes.pop().toLowerCase().replace(/[^a-z0-9]/g, '')
+    : '';
+
+  return extension || 'bin';
+}
+
 // ========================================
-// OBTENER IDENTIFICADOR ÚNICO DEL MENSAJE
+// EXTRAER CUERPO DEL CORREO
+// ========================================
+
+function obtenerContenidoCorreo(payload, tipo) {
+  const candidatos = tipo === 'html'
+    ? [
+        payload.body_html,
+        payload.html_body,
+        payload.bodyHtml,
+        payload.body?.contentType?.toLowerCase?.() === 'html'
+          ? payload.body.content
+          : null,
+        payload.body?.contentType?.toLowerCase?.() === 'html'
+          ? null
+          : null
+      ]
+    : [
+        payload.body_plain,
+        payload.body_text,
+        payload.bodyPlain,
+        payload.body?.contentType?.toLowerCase?.() === 'text'
+          ? payload.body.content
+          : null,
+        payload.body_preview,
+        payload.observations
+      ];
+
+  for (const candidato of candidatos) {
+    if (typeof candidato === 'string' && candidato.trim()) {
+      return candidato;
+    }
+  }
+
+  // Compatibilidad con versiones que enviaban body como texto.
+  if (typeof payload.body === 'string') {
+    return payload.body;
+  }
+
+  return null;
+}
+
+// ========================================
+// EXTRAER REMITENTE ORIGINAL
+// ========================================
+
+function extraerRemitente(payload) {
+  let nombre =
+    payload.from_name ||
+    payload.sender_name ||
+    payload.requester_name ||
+    null;
+
+  let email =
+    payload.from_email ||
+    payload.sender_email ||
+    payload.requester_email ||
+    null;
+
+  const remitente =
+    payload.original_sender ||
+    payload.sender ||
+    payload.from ||
+    null;
+
+  if (remitente && typeof remitente === 'object') {
+    nombre =
+      nombre ||
+      remitente.name ||
+      remitente.displayName ||
+      remitente.display_name;
+
+    email =
+      email ||
+      remitente.email ||
+      remitente.address ||
+      remitente.emailAddress?.address;
+  }
+
+  if (typeof remitente === 'string') {
+    const coincidencia = remitente.match(
+      /^(.*?)\s*<([^<>@\s]+@[^<>@\s]+)>$/
+    );
+
+    if (coincidencia) {
+      nombre = nombre || coincidencia[1]
+        .replace(/^["']|["']$/g, '')
+        .trim();
+
+      email = email || coincidencia[2].trim();
+    } else {
+      const correo = remitente.match(
+        /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i
+      );
+
+      if (correo) {
+        email = email || correo[0];
+      }
+    }
+  }
+
+  if (email) {
+    email = String(email).trim().toLowerCase();
+  }
+
+  return {
+    name: textoOpcional(nombre),
+    email: textoOpcional(email)
+  };
+}
+
+// ========================================
+// IDENTIFICADORES DEL MENSAJE
 // ========================================
 
 function obtenerIdentificadorMensaje(payload) {
-  /*
-   * Prioridad:
-   *
-   * 1. gmail_message_id:
-   *    Identifica el mensaje individual en Gmail.
-   *
-   * 2. message_id:
-   *    Compatibilidad con versiones anteriores.
-   *
-   * 3. original_message_id:
-   *    Identificador original de Outlook.
-   *
-   * No usar thread_id como identificador principal:
-   * una conversación puede contener varios correos.
-   */
-
   return textoOpcional(
     payload.gmail_message_id ||
     payload.message_id ||
@@ -149,16 +233,7 @@ function obtenerIdentificadorMensaje(payload) {
 // ========================================
 
 function normalizarAdjunto(att) {
-  if (!att || typeof att !== 'object') {
-    return null;
-  }
-
-  const name =
-    att.name ??
-    att.Name ??
-    att.filename ??
-    att.fileName ??
-    att.file_name;
+  if (!att || typeof att !== 'object') return null;
 
   const contentBytes =
     att.contentBytes ??
@@ -166,41 +241,44 @@ function normalizarAdjunto(att) {
     att.content ??
     att.data;
 
-  const contentType =
-    att.contentType ??
-    att.ContentType ??
-    att.mimeType ??
-    att.mime_type ??
-    att.type ??
-    null;
-
-  const isInline =
-    att.isInline === true ||
-    att.IsInline === true ||
-    att.is_inline === true;
-
   return {
-    name: textoOpcional(name),
+    name: textoOpcional(
+      att.name ??
+      att.Name ??
+      att.filename ??
+      att.fileName ??
+      att.file_name
+    ),
 
     contentBytes:
       typeof contentBytes === 'string'
         ? contentBytes
         : null,
 
-    contentType: textoOpcional(contentType),
+    contentType: textoOpcional(
+      att.contentType ??
+      att.ContentType ??
+      att.mimeType ??
+      att.mime_type ??
+      att.type
+    ),
 
-    isInline,
+    isInline:
+      att.isInline === true ||
+      att.IsInline === true ||
+      att.is_inline === true,
 
     contentId: textoOpcional(
       att.contentId ??
       att.ContentId ??
-      att.content_id
+      att.content_id ??
+      att.contentID
     )
   };
 }
 
 // ========================================
-// DECODIFICAR BASE64
+// BASE64
 // ========================================
 
 function decodificarAdjunto(contenido) {
@@ -208,103 +286,66 @@ function decodificarAdjunto(contenido) {
     typeof contenido !== 'string' ||
     !contenido.trim()
   ) {
-    throw new Error(
-      'El contenido Base64 está vacío.'
-    );
+    throw new Error('Contenido Base64 vacío.');
   }
 
   let base64 = contenido.trim();
 
   if (/^data:[^,]*;base64,/i.test(base64)) {
-    base64 = base64.substring(
-      base64.indexOf(',') + 1
-    );
+    base64 = base64.substring(base64.indexOf(',') + 1);
   }
 
-  base64 = base64.replace(/\s/g, '');
-
   base64 = base64
+    .replace(/\s/g, '')
     .replace(/-/g, '+')
-    .replace(/_/g, '/');
-
-  base64 = base64.replace(/=+$/, '');
+    .replace(/_/g, '/')
+    .replace(/=+$/, '');
 
   if (
     !base64 ||
-    !/^[A-Za-z0-9+/]+$/.test(base64)
+    !/^[A-Za-z0-9+/]+$/.test(base64) ||
+    base64.length % 4 === 1
   ) {
-    throw new Error(
-      'El contenido no tiene un formato Base64 válido.'
-    );
+    throw new Error('Base64 inválido o incompleto.');
   }
 
-  if (base64.length % 4 === 1) {
-    throw new Error(
-      'El contenido Base64 está incompleto.'
-    );
-  }
+  const completo =
+    base64 + '='.repeat((4 - base64.length % 4) % 4);
 
-  const padding =
-    (4 - (base64.length % 4)) % 4;
-
-  const base64Completo =
-    base64 + '='.repeat(padding);
-
-  const buffer = Buffer.from(
-    base64Completo,
-    'base64'
-  );
+  const buffer = Buffer.from(completo, 'base64');
 
   if (!buffer.length) {
-    throw new Error(
-      'El archivo decodificado está vacío.'
-    );
+    throw new Error('Archivo vacío.');
   }
 
-  const original = base64Completo
-    .replace(/=+$/, '');
-
-  const convertido = buffer
-    .toString('base64')
-    .replace(/=+$/, '');
-
-  if (original !== convertido) {
-    throw new Error(
-      'No fue posible verificar la integridad del Base64.'
-    );
+  if (
+    buffer.toString('base64').replace(/=+$/, '') !== base64
+  ) {
+    throw new Error('No se pudo verificar el Base64.');
   }
 
   if (buffer.length > MAX_ADJUNTO_BYTES) {
-    throw new Error(
-      'El archivo supera el límite permitido de 3 MB.'
-    );
+    throw new Error('El archivo supera el límite de 3 MB.');
   }
 
   return buffer;
 }
 
 // ========================================
-// DETECTAR MIME POR CONTENIDO REAL
+// MIME
 // ========================================
 
 function detectarMimePorFirma(buffer) {
-  if (
-    !Buffer.isBuffer(buffer) ||
-    buffer.length < 4
-  ) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) {
     return null;
   }
 
-  // JPEG
   if (
     buffer[0] === 0xFF &&
     buffer[1] === 0xD8 &&
     buffer[2] === 0xFF
-  ) {
-    return 'image/jpeg';
-  }
+  ) return 'image/jpeg';
 
-  // PNG
   if (
     buffer.subarray(0, 8).equals(
       Buffer.from([
@@ -312,60 +353,36 @@ function detectarMimePorFirma(buffer) {
         0x0D, 0x0A, 0x1A, 0x0A
       ])
     )
-  ) {
-    return 'image/png';
-  }
+  ) return 'image/png';
 
-  // GIF
-  const gif = buffer
-    .subarray(0, 6)
-    .toString('ascii');
+  const firma = buffer.subarray(0, 6).toString('ascii');
 
-  if (gif === 'GIF87a' || gif === 'GIF89a') {
+  if (firma === 'GIF87a' || firma === 'GIF89a') {
     return 'image/gif';
   }
 
-  // WEBP
   if (
     buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
     buffer.subarray(8, 12).toString('ascii') === 'WEBP'
-  ) {
-    return 'image/webp';
-  }
+  ) return 'image/webp';
 
-  // PDF
-  if (
-    buffer.subarray(0, 5).toString('ascii') === '%PDF-'
-  ) {
+  if (buffer.subarray(0, 5).toString('ascii') === '%PDF-') {
     return 'application/pdf';
   }
 
   return null;
 }
 
-// ========================================
-// OBTENER MIME TYPE
-// ========================================
-
 function obtenerMimeType(att, nombre, buffer) {
   const detectado = detectarMimePorFirma(buffer);
+  if (detectado) return detectado;
 
-  if (detectado) {
-    return detectado;
-  }
-
-  const recibido = textoOpcional(
-    att?.contentType
-  );
+  const recibido = textoOpcional(att?.contentType);
 
   if (
     recibido &&
     /^[\w.+-]+\/[\w.+-]+$/.test(recibido)
-  ) {
-    return recibido.toLowerCase();
-  }
-
-  const extension = obtenerExtension(nombre);
+  ) return recibido.toLowerCase();
 
   const tipos = {
     png: 'image/png',
@@ -376,30 +393,25 @@ function obtenerMimeType(att, nombre, buffer) {
     bmp: 'image/bmp',
     svg: 'image/svg+xml',
     avif: 'image/avif',
-
     pdf: 'application/pdf',
-
     xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     xlsm: 'application/vnd.ms-excel.sheet.macroEnabled.12',
     xls: 'application/vnd.ms-excel',
-
     docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     doc: 'application/msword',
-
     pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     ppt: 'application/vnd.ms-powerpoint',
-
     csv: 'text/csv',
     txt: 'text/plain',
     zip: 'application/zip'
   };
 
-  return tipos[extension] ||
+  return tipos[obtenerExtension(nombre)] ||
     'application/octet-stream';
 }
 
 // ========================================
-// NORMALIZAR ENCABEZADOS DE EXCEL
+// EXCEL: CONTAR CÓDIGOS SAP
 // ========================================
 
 function normalizarEncabezado(valor = '') {
@@ -410,10 +422,6 @@ function normalizarEncabezado(valor = '') {
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '');
 }
-
-// ========================================
-// CONTAR MODELOS DE EXCEL
-// ========================================
 
 function contarModelosExcel(attachments = []) {
   const codigosUnicos = new Set();
@@ -432,9 +440,7 @@ function contarModelosExcel(attachments = []) {
   for (const original of attachments) {
     const att = normalizarAdjunto(original);
 
-    if (!att?.name || !att.contentBytes) {
-      continue;
-    }
+    if (!att?.name || !att.contentBytes) continue;
 
     const extension = obtenerExtension(att.name);
 
@@ -443,9 +449,7 @@ function contarModelosExcel(attachments = []) {
     }
 
     try {
-      const buffer = decodificarAdjunto(
-        att.contentBytes
-      );
+      const buffer = decodificarAdjunto(att.contentBytes);
 
       const workbook = XLSX.read(buffer, {
         type: 'buffer',
@@ -461,10 +465,8 @@ function contarModelosExcel(attachments = []) {
       const codigosArchivo = new Set();
 
       for (const nombreHoja of workbook.SheetNames) {
-        const hoja = workbook.Sheets[nombreHoja];
-
         const filas = XLSX.utils.sheet_to_json(
-          hoja,
+          workbook.Sheets[nombreHoja],
           {
             header: 1,
             defval: '',
@@ -481,19 +483,12 @@ function contarModelosExcel(attachments = []) {
           codigos_detectados: 0
         };
 
-        const limite = Math.min(
-          filas.length,
-          30
-        );
-
         let filaEncabezado = -1;
         let columnaCodigo = -1;
 
-        for (let i = 0; i < limite; i++) {
-          const fila = filas[i] || [];
-
-          const indice = fila.findIndex(celda =>
-            encabezadosValidos.includes(
+        for (let i = 0; i < Math.min(filas.length, 30); i++) {
+          const indice = (filas[i] || []).findIndex(
+            celda => encabezadosValidos.includes(
               normalizarEncabezado(celda)
             )
           );
@@ -506,30 +501,17 @@ function contarModelosExcel(attachments = []) {
         }
 
         if (filaEncabezado === -1) {
-          resultadoHoja.motivo =
-            'No se encontró una columna de código SAP.';
-
-          diagnosticoArchivo.hojas.push(
-            resultadoHoja
-          );
-
+          diagnosticoArchivo.hojas.push(resultadoHoja);
           continue;
         }
 
         estructuraEncontrada = true;
 
         resultadoHoja.encabezado_encontrado = true;
-        resultadoHoja.fila_encabezado =
-          filaEncabezado + 1;
+        resultadoHoja.fila_encabezado = filaEncabezado + 1;
+        resultadoHoja.columna_codigo = columnaCodigo + 1;
 
-        resultadoHoja.columna_codigo =
-          columnaCodigo + 1;
-
-        for (
-          let i = filaEncabezado + 1;
-          i < filas.length;
-          i++
-        ) {
+        for (let i = filaEncabezado + 1; i < filas.length; i++) {
           const valor = String(
             filas[i]?.[columnaCodigo] ?? ''
           ).trim();
@@ -540,35 +522,21 @@ function contarModelosExcel(attachments = []) {
 
           if (
             !codigo ||
-            [
-              'CODIGOSAP',
-              'TOTAL',
-              'NA',
-              'NC',
-              'SC'
-            ].includes(codigo)
-          ) {
-            continue;
-          }
+            ['CODIGOSAP', 'TOTAL', 'NA', 'NC', 'SC'].includes(codigo) ||
+            !/\d/.test(codigo)
+          ) continue;
 
-          if (!/\d/.test(codigo)) continue;
-
-          const cantidadAnterior =
-            codigosArchivo.size;
+          const anterior = codigosArchivo.size;
 
           codigosArchivo.add(codigo);
           codigosUnicos.add(codigo);
 
-          if (
-            codigosArchivo.size > cantidadAnterior
-          ) {
+          if (codigosArchivo.size > anterior) {
             resultadoHoja.codigos_detectados++;
           }
         }
 
-        diagnosticoArchivo.hojas.push(
-          resultadoHoja
-        );
+        diagnosticoArchivo.hojas.push(resultadoHoja);
       }
 
       diagnosticoArchivo.total_codigos_unicos_archivo =
@@ -582,24 +550,12 @@ function contarModelosExcel(attachments = []) {
         archivo: att.name,
         error: error.message
       });
-
-      console.error(
-        'ERROR LEYENDO EXCEL:',
-        att.name,
-        error.message
-      );
     }
   }
 
   return {
-    quantity: estructuraEncontrada
-      ? codigosUnicos.size
-      : null,
-
-    quantity_source: estructuraEncontrada
-      ? 'excel'
-      : null,
-
+    quantity: estructuraEncontrada ? codigosUnicos.size : null,
+    quantity_source: estructuraEncontrada ? 'excel' : null,
     estructura_encontrada: estructuraEncontrada,
     archivos_leidos: archivosLeidos,
     errores,
@@ -608,77 +564,52 @@ function contarModelosExcel(attachments = []) {
 }
 
 // ========================================
-// CONSULTAR ADJUNTOS EXISTENTES
+// STORAGE
 // ========================================
 
 async function obtenerAdjuntosExistentes(activityId) {
-  const db = getSupabaseAdmin();
-
-  const { data, error } = await db
+  const { data, error } = await getSupabaseAdmin()
     .from('activity_attachments')
-    .select(
-      'id, file_name, file_path, file_size, mime_type'
-    )
+    .select(`
+      id,
+      file_name,
+      file_path,
+      file_size,
+      mime_type,
+      is_inline,
+      content_id
+    `)
     .eq('activity_id', activityId);
 
   if (error) {
     throw new Error(
-      'No se pudieron consultar los adjuntos existentes: ' +
-      error.message
+      'Error consultando adjuntos: ' + error.message
     );
   }
 
   return data || [];
 }
 
-// ========================================
-// COMPARAR ARCHIVO CON STORAGE
-// ========================================
-
-async function objetoStorageCoincide(
-  filePath,
-  bufferEsperado
-) {
+async function objetoStorageCoincide(filePath, bufferEsperado) {
   if (!filePath) return false;
 
-  const db = getSupabaseAdmin();
-
-  const { data, error } = await db.storage
+  const { data, error } = await getSupabaseAdmin()
+    .storage
     .from(BUCKET_ADJUNTOS)
     .download(filePath);
 
-  if (error || !data) {
-    return false;
-  }
+  if (error || !data) return false;
 
-  try {
-    const arrayBuffer = await data.arrayBuffer();
+  const buffer = Buffer.from(await data.arrayBuffer());
 
-    const bufferStorage = Buffer.from(
-      arrayBuffer
-    );
-
-    return bufferStorage.equals(bufferEsperado);
-
-  } catch (errorLectura) {
-    console.error(
-      'ERROR COMPARANDO ARCHIVO:',
-      filePath,
-      errorLectura.message
-    );
-
-    return false;
-  }
+  return buffer.equals(bufferEsperado);
 }
 
 // ========================================
-// PROCESAR Y ALMACENAR ADJUNTOS
+// GUARDAR ADJUNTOS E IMÁGENES INLINE
 // ========================================
 
-async function procesarAdjuntos(
-  activityId,
-  attachments = []
-) {
+async function procesarAdjuntos(activityId, attachments = []) {
   const db = getSupabaseAdmin();
 
   const resultados = {
@@ -688,74 +619,42 @@ async function procesarAdjuntos(
     errores: []
   };
 
-  let existentes = await obtenerAdjuntosExistentes(
-    activityId
-  );
-
-  const registrosUtilizados = new Set();
+  let existentes = await obtenerAdjuntosExistentes(activityId);
+  const utilizados = new Set();
 
   for (const original of attachments) {
     let storagePath = null;
-
     const att = normalizarAdjunto(original);
 
     try {
       if (
         !att ||
         !att.name ||
-        !att.contentBytes ||
-        !att.contentBytes.trim()
+        !att.contentBytes
       ) {
         throw new Error(
-          'El adjunto no contiene nombre o contenido Base64 válido.'
+          'Adjunto sin nombre o contenido Base64.'
         );
       }
 
-      const nombre = normalizarNombreArchivo(
-        att.name
-      );
+      const nombre = normalizarNombreArchivo(att.name);
+      const buffer = decodificarAdjunto(att.contentBytes);
+      const mimeType = obtenerMimeType(att, nombre, buffer);
 
-      const buffer = decodificarAdjunto(
-        att.contentBytes
-      );
+      // Buscar un archivo previamente almacenado.
+      let encontrado = false;
 
-      const mimeType = obtenerMimeType(
-        att,
-        nombre,
-        buffer
-      );
-
-      console.log('PROCESANDO ADJUNTO:', {
-        nombre,
-        bytes: buffer.length,
-        mimeType,
-        isInline: att.isInline,
-        contentId: att.contentId
-      });
-
-      // ========================================
-      // COMPROBAR SI YA ESTÁ ALMACENADO
-      // ========================================
-
-      let adjuntoEncontrado = false;
-
-      for (
-        let i = 0;
-        i < existentes.length;
-        i++
-      ) {
-        if (registrosUtilizados.has(i)) {
-          continue;
-        }
+      for (let i = 0; i < existentes.length; i++) {
+        if (utilizados.has(i)) continue;
 
         const existente = existentes[i];
 
         if (
           existente.file_name !== nombre ||
-          Number(existente.file_size) !== buffer.length
-        ) {
-          continue;
-        }
+          Number(existente.file_size) !== buffer.length ||
+          Boolean(existente.is_inline) !== att.isInline ||
+          (existente.content_id || null) !== (att.contentId || null)
+        ) continue;
 
         const coincide = await objetoStorageCoincide(
           existente.file_path,
@@ -763,36 +662,19 @@ async function procesarAdjuntos(
         );
 
         if (coincide) {
-          registrosUtilizados.add(i);
-          adjuntoEncontrado = true;
-
+          utilizados.add(i);
+          encontrado = true;
           resultados.exitosos++;
-
-          console.log(
-            'ADJUNTO YA ALMACENADO Y VERIFICADO:',
-            nombre
-          );
-
           break;
         }
       }
 
-      if (adjuntoEncontrado) {
-        continue;
-      }
-
-      // ========================================
-      // CREAR RUTA ÚNICA
-      // ========================================
+      if (encontrado) continue;
 
       const extension = obtenerExtension(nombre);
 
       storagePath =
         `${activityId}/${randomUUID()}.${extension}`;
-
-      // ========================================
-      // SUBIR ARCHIVO BINARIO
-      // ========================================
 
       const { error: uploadError } = await db.storage
         .from(BUCKET_ADJUNTOS)
@@ -804,14 +686,9 @@ async function procesarAdjuntos(
 
       if (uploadError) {
         throw new Error(
-          'Error subiendo archivo a Storage: ' +
-          uploadError.message
+          'Error subiendo archivo: ' + uploadError.message
         );
       }
-
-      // ========================================
-      // VERIFICAR ARCHIVO ALMACENADO
-      // ========================================
 
       const verificado = await objetoStorageCoincide(
         storagePath,
@@ -819,65 +696,51 @@ async function procesarAdjuntos(
       );
 
       if (!verificado) {
-        await db.storage
-          .from(BUCKET_ADJUNTOS)
-          .remove([storagePath]);
-
-        storagePath = null;
-
         throw new Error(
           'El archivo almacenado no coincide con el original.'
         );
       }
 
-      // ========================================
-      // REGISTRAR METADATOS
-      // ========================================
-
-      const {
-        data: metadata,
-        error: insertError
-      } = await db
+      const { data: metadata, error: insertError } = await db
         .from('activity_attachments')
         .insert({
           activity_id: activityId,
           file_name: nombre,
           file_path: storagePath,
           file_size: buffer.length,
-          mime_type: mimeType
+          mime_type: mimeType,
+          is_inline: att.isInline,
+          content_id: att.contentId
         })
-        .select(
-          'id, file_name, file_path, file_size, mime_type'
-        )
+        .select(`
+          id,
+          file_name,
+          file_path,
+          file_size,
+          mime_type,
+          is_inline,
+          content_id
+        `)
         .single();
 
       if (insertError) {
-        await db.storage
-          .from(BUCKET_ADJUNTOS)
-          .remove([storagePath]);
-
-        storagePath = null;
-
         throw new Error(
-          'Error registrando metadatos: ' +
-          insertError.message
+          'Error guardando metadatos: ' + insertError.message
         );
       }
 
-      resultados.exitosos++;
-
       existentes.push(metadata);
+      utilizados.add(existentes.length - 1);
 
-      registrosUtilizados.add(
-        existentes.length - 1
-      );
+      resultados.exitosos++;
+      storagePath = null;
 
-      console.log('ADJUNTO GUARDADO:', {
+      console.log('ARCHIVO GUARDADO:', {
+        activityId,
         nombre,
-        storagePath,
-        bytes: buffer.length,
         mimeType,
-        isInline: att.isInline
+        isInline: att.isInline,
+        contentId: att.contentId
       });
 
     } catch (error) {
@@ -889,23 +752,15 @@ async function procesarAdjuntos(
       });
 
       console.error(
-        'ERROR PROCESANDO ADJUNTO:',
+        'ERROR GUARDANDO ADJUNTO:',
         att?.name,
         error.message
       );
 
       if (storagePath) {
-        try {
-          await db.storage
-            .from(BUCKET_ADJUNTOS)
-            .remove([storagePath]);
-
-        } catch (cleanupError) {
-          console.error(
-            'ERROR LIMPIANDO ARCHIVO:',
-            cleanupError.message
-          );
-        }
+        await db.storage
+          .from(BUCKET_ADJUNTOS)
+          .remove([storagePath]);
       }
     }
   }
@@ -914,7 +769,7 @@ async function procesarAdjuntos(
 }
 
 // ========================================
-// REGISTRAR O COMPROBAR HISTORIAL
+// HISTORIAL
 // ========================================
 
 async function asegurarHistorial(
@@ -925,38 +780,28 @@ async function asegurarHistorial(
 ) {
   const db = getSupabaseAdmin();
 
-  const {
-    data: existente,
-    error: consultaError
-  } = await db
+  const { data, error } = await db
     .from('activity_history')
     .select('activity_id')
     .eq('activity_id', activityId)
     .eq('action', 'creada_por_correo')
     .limit(1);
 
-  if (consultaError) {
-    console.error(
-      'ERROR CONSULTANDO HISTORIAL:',
-      consultaError
-    );
-
+  if (error) {
+    console.error('ERROR CONSULTANDO HISTORIAL:', error);
     return false;
   }
 
-  if (existente && existente.length > 0) {
-    return true;
-  }
+  if (data?.length) return true;
 
   const comments =
-    `Ingresada desde Outlook. Categoría: ${clasificacion.catalog_category || 'Sin categoría'}. ` +
+    `Ingresada desde Outlook. ` +
+    `Categoría: ${clasificacion.catalog_category || 'Sin categoría'}. ` +
     `Tipo: ${clasificacion.activity_type || 'Sin tipo'}. ` +
-    `Etiquetas: ${operationalTags.length ? operationalTags.join(', ') : 'Ninguna'}. ` +
+    `Etiquetas: ${operationalTags.join(', ') || 'Ninguna'}. ` +
     `Modelos: ${quantity ?? 'No detectados'}.`;
 
-  const {
-    error: historyError
-  } = await db
+  const { error: insertError } = await db
     .from('activity_history')
     .insert({
       activity_id: activityId,
@@ -965,12 +810,68 @@ async function asegurarHistorial(
       comments
     });
 
-  if (historyError) {
-    console.error(
-      'ERROR REGISTRANDO HISTORIAL:',
-      historyError
-    );
+  if (insertError) {
+    console.error('ERROR REGISTRANDO HISTORIAL:', insertError);
+    return false;
+  }
 
+  return true;
+}
+
+// ========================================
+// ACTUALIZAR DATOS DEL CORREO EXISTENTE
+// ========================================
+
+async function actualizarDatosCorreo(
+  activityId,
+  payload,
+  datos
+) {
+  const db = getSupabaseAdmin();
+
+  const remitente = extraerRemitente(payload);
+
+  const actualizacion = {};
+
+  // No borrar datos existentes cuando el nuevo
+  // intento no contenga esos campos.
+
+  if (datos.bodyHtml !== null) {
+    actualizacion.body_html = datos.bodyHtml;
+  }
+
+  if (datos.bodyPlain !== null) {
+    actualizacion.body_plain = datos.bodyPlain;
+  }
+
+  if (datos.threadId) {
+    actualizacion.thread_id = datos.threadId;
+  }
+
+  if (datos.originalMessageId) {
+    actualizacion.original_message_id =
+      datos.originalMessageId;
+  }
+
+  if (remitente.name) {
+    actualizacion.requester_name = remitente.name;
+  }
+
+  if (remitente.email) {
+    actualizacion.requester_email = remitente.email;
+  }
+
+  if (Object.keys(actualizacion).length === 0) {
+    return true;
+  }
+
+  const { error } = await db
+    .from('activities')
+    .update(actualizacion)
+    .eq('id', activityId);
+
+  if (error) {
+    console.error('ERROR ACTUALIZANDO CORREO:', error);
     return false;
   }
 
@@ -995,14 +896,14 @@ function responderRecepcion({
   const stored = attachments.exitosos;
   const failed = attachments.fallidos;
 
+  // Un correo sin adjuntos también puede completarse.
   const complete =
     historyRegistered === true &&
-    received > 0 &&
     received === stored &&
     failed === 0;
 
   return res.status(status).json({
-    ok: true,
+    ok: complete,
     complete,
 
     activity_id: activityId,
@@ -1020,7 +921,6 @@ function responderRecepcion({
       failed,
       errors: attachments.errores,
 
-      // Compatibilidad con Apps Script.
       total: received,
       exitosos: stored,
       fallidos: failed,
@@ -1041,8 +941,16 @@ async function completarActividadExistente({
   res,
   activityId,
   attachments,
+  payload,
+  datosCorreo,
   message
 }) {
+  const datosActualizados = await actualizarDatosCorreo(
+    activityId,
+    payload,
+    datosCorreo
+  );
+
   const resultadoAdjuntos = await procesarAdjuntos(
     activityId,
     attachments
@@ -1050,10 +958,7 @@ async function completarActividadExistente({
 
   const db = getSupabaseAdmin();
 
-  const {
-    data: activity,
-    error: activityError
-  } = await db
+  const { data: activity, error } = await db
     .from('activities')
     .select(`
       id,
@@ -1065,12 +970,7 @@ async function completarActividadExistente({
     .eq('id', activityId)
     .maybeSingle();
 
-  if (activityError || !activity) {
-    console.error(
-      'ERROR RECUPERANDO ACTIVIDAD:',
-      activityError
-    );
-
+  if (error || !activity) {
     return res.status(500).json({
       ok: false,
       complete: false,
@@ -1078,21 +978,12 @@ async function completarActividadExistente({
     });
   }
 
-  const clasificacion = {
-    activity_type: activity.activity_type,
-    catalog_category: activity.catalog_category
-  };
-
-  const operationalTags = Array.isArray(
-    activity.operational_tags
-  )
-    ? activity.operational_tags
-    : [];
-
   const historyRegistered = await asegurarHistorial(
     activityId,
-    clasificacion,
-    operationalTags,
+    activity,
+    Array.isArray(activity.operational_tags)
+      ? activity.operational_tags
+      : [],
     activity.quantity
   );
 
@@ -1103,7 +994,10 @@ async function completarActividadExistente({
     duplicate: true,
     attachments: resultadoAdjuntos,
     historyRegistered,
-    message
+    message,
+    extra: {
+      email_data_updated: datosActualizados
+    }
   });
 }
 
@@ -1117,28 +1011,18 @@ router.get('/diagnostico', (req, res) => {
     webhook: 'activo',
 
     configuracion: {
-      webhook_secret: Boolean(
-        process.env.WEBHOOK_SECRET
-      ),
-
-      supabase_url: Boolean(
-        process.env.SUPABASE_URL
-      ),
-
+      webhook_secret: Boolean(process.env.WEBHOOK_SECRET),
+      supabase_url: Boolean(process.env.SUPABASE_URL),
       supabase_service_role_key: Boolean(
         process.env.SUPABASE_SERVICE_ROLE_KEY
       )
     },
 
-    bucket: BUCKET_ADJUNTOS,
-
-    mensaje:
-      'Diagnóstico completado. No se muestran secretos.'
+    bucket: BUCKET_ADJUNTOS
   });
 });
 
 // ========================================
-// WEBHOOK OUTLOOK
 // POST /api/webhook/capturas
 // ========================================
 
@@ -1147,46 +1031,21 @@ router.post('/capturas', async (req, res) => {
     const payload = req.body || {};
 
     if (DIAGNOSTICO_WEBHOOK) {
-      console.log('====== SOLICITUD RECIBIDA ======');
-      console.log('Método:', req.method);
+      console.log('====== WEBHOOK RECIBIDO ======');
+      console.log('Asunto:', payload.subject);
+      console.log('Gmail ID:', Boolean(payload.gmail_message_id));
+      console.log('Thread ID:', Boolean(payload.thread_id));
+      console.log('Remitente:', extraerRemitente(payload));
       console.log(
-        'Content-Type:',
-        req.headers['content-type']
-      );
-
-      console.log(
-        'Número de adjuntos recibidos:',
+        'Adjuntos:',
         Array.isArray(payload.attachments)
           ? payload.attachments.length
           : 0
       );
-
-      console.log(
-        'Identificador Gmail recibido:',
-        Boolean(payload.gmail_message_id)
-      );
-
-      console.log(
-        'Identificador alternativo recibido:',
-        Boolean(payload.message_id)
-      );
-
-      console.log(
-        'Identificador original recibido:',
-        Boolean(payload.original_message_id)
-      );
-
-      console.log(
-        'Identificador de conversación recibido:',
-        Boolean(payload.thread_id)
-      );
-
       console.log('================================');
     }
 
-    // ========================================
-    // 1. VALIDAR SECRETO
-    // ========================================
+    // 1. AUTENTICACIÓN
 
     if (!validarSecreto(payload.secret)) {
       return res.status(401).json({
@@ -1198,43 +1057,27 @@ router.post('/capturas', async (req, res) => {
 
     const db = getSupabaseAdmin();
 
-    // ========================================
-    // 2. VALIDAR ASUNTO
-    // ========================================
+    // 2. ASUNTO
 
-    const title = textoOpcional(
-      payload.subject
-    );
+    const title = textoOpcional(payload.subject);
 
-    if (!title) {
+    if (!title || title.length > 500) {
       return res.status(400).json({
         ok: false,
         complete: false,
-        error: 'subject es obligatorio'
+        error: 'Asunto obligatorio o demasiado largo.'
       });
     }
 
-    if (title.length > 500) {
-      return res.status(400).json({
-        ok: false,
-        complete: false,
-        error: 'El asunto supera los 500 caracteres.'
-      });
-    }
+    // 3. IDENTIFICADORES
 
-    // ========================================
-    // 3. IDENTIFICADOR ÚNICO DEL MENSAJE
-    // ========================================
-
-    const messageId =
-      obtenerIdentificadorMensaje(payload);
+    const messageId = obtenerIdentificadorMensaje(payload);
 
     if (!messageId) {
       return res.status(400).json({
         ok: false,
         complete: false,
-        error:
-          'Falta el identificador del mensaje. Se requiere gmail_message_id, message_id u original_message_id.'
+        error: 'Falta el identificador único del mensaje.'
       });
     }
 
@@ -1248,29 +1091,37 @@ router.post('/capturas', async (req, res) => {
       payload.originalMessageId
     );
 
-    // ========================================
-    // 4. VALIDAR FECHA
-    // ========================================
+    // 4. FECHA
 
-    const receivedAt = obtenerFecha(
-      payload.received_at
-    );
+    const receivedAt = obtenerFecha(payload.received_at);
 
     if (!receivedAt) {
       return res.status(400).json({
         ok: false,
         complete: false,
-        error: 'received_at contiene una fecha inválida.'
+        error: 'Fecha de recepción inválida.'
       });
     }
 
-    // ========================================
-    // 5. VALIDAR ADJUNTOS
-    // ========================================
+    // 5. CUERPO DEL CORREO
 
-    const attachments = Array.isArray(
-      payload.attachments
-    )
+    const bodyHtml = obtenerContenidoCorreo(payload, 'html');
+    const bodyPlain = obtenerContenidoCorreo(payload, 'plain');
+
+    const datosCorreo = {
+      bodyHtml,
+      bodyPlain,
+      threadId,
+      originalMessageId
+    };
+
+    // 6. REMITENTE
+
+    const remitente = extraerRemitente(payload);
+
+    // 7. ADJUNTOS
+
+    const attachments = Array.isArray(payload.attachments)
       ? payload.attachments
       : [];
 
@@ -1278,17 +1129,7 @@ router.post('/capturas', async (req, res) => {
       return res.status(400).json({
         ok: false,
         complete: false,
-        error:
-          'Se supera el máximo permitido de adjuntos.'
-      });
-    }
-
-    if (attachments.length === 0) {
-      return res.status(422).json({
-        ok: false,
-        complete: false,
-        error:
-          'El correo llegó sin adjuntos. No se marcará como procesado.'
+        error: 'Se supera el máximo permitido de adjuntos.'
       });
     }
 
@@ -1296,17 +1137,22 @@ router.post('/capturas', async (req, res) => {
       normalizarAdjunto
     );
 
-    // No eliminar adjuntos inline.
-    // Se reciben y procesan igual que los demás archivos.
+    // Rechazar estructuras inválidas antes de crear
+    // la actividad, excepto cuando no hay adjuntos.
 
-    // ========================================
-    // 6. COMPROBAR CORREO DUPLICADO
-    // ========================================
+    for (const att of adjuntosNormalizados) {
+      if (!att || !att.name || !att.contentBytes) {
+        return res.status(400).json({
+          ok: false,
+          complete: false,
+          error: 'Uno o más adjuntos tienen datos incompletos.'
+        });
+      }
+    }
 
-    const {
-      data: existing,
-      error: duplicateError
-    } = await db
+    // 8. BUSCAR DUPLICADO
+
+    const { data: existing, error: duplicateError } = await db
       .from('activities')
       .select('id')
       .eq('source_type', 'outlook')
@@ -1314,50 +1160,34 @@ router.post('/capturas', async (req, res) => {
       .maybeSingle();
 
     if (duplicateError) {
-      console.error(
-        'ERROR CONSULTANDO DUPLICADOS:',
-        duplicateError
-      );
-
-      return res.status(500).json({
-        ok: false,
-        complete: false,
-        error: 'No se pudo verificar el correo.'
-      });
+      throw duplicateError;
     }
 
-    // ========================================
-    // 7. SI YA EXISTE, COMPLETAR ADJUNTOS
-    // ========================================
-
     if (existing) {
-      console.log(
-        'CORREO DUPLICADO. SE REUTILIZA ACTIVIDAD:',
-        existing.id
-      );
+      console.log('CORREO EXISTENTE:', existing.id);
 
       return await completarActividadExistente({
         res,
         activityId: existing.id,
         attachments: adjuntosNormalizados,
-        message:
-          'Actividad existente verificada correctamente.'
+        payload,
+        datosCorreo,
+        message: 'Actividad existente verificada correctamente.'
       });
     }
 
-    // ========================================
-    // 8. CLASIFICACIÓN
-    // ========================================
+    // 9. CLASIFICACIÓN
+
+    const bodyClasificacion =
+      bodyPlain ||
+      payload.body_preview ||
+      payload.observations ||
+      bodyHtml ||
+      '';
 
     const datosClasificacion = {
       subject: title,
-
-      body:
-        payload.body ||
-        payload.body_preview ||
-        payload.observations ||
-        '',
-
+      body: bodyClasificacion,
       attachments: adjuntosNormalizados
     };
 
@@ -1371,13 +1201,11 @@ router.post('/capturas', async (req, res) => {
       ? clasificacion.operational_tags
       : [];
 
-    // ========================================
-    // 9. PRIORIDAD
-    // ========================================
+    // 10. PRIORIDAD
 
     const prioridadDetectada = detectarPrioridad({
       subject: title,
-      body: datosClasificacion.body
+      body: bodyClasificacion
     });
 
     const prioridadRecibida = String(
@@ -1387,24 +1215,18 @@ router.post('/capturas', async (req, res) => {
     const priority =
       prioridadDetectada !== 'media'
         ? prioridadDetectada
-        : PRIORIDADES_VALIDAS.includes(
-            prioridadRecibida
-          )
+        : PRIORIDADES_VALIDAS.includes(prioridadRecibida)
           ? prioridadRecibida
           : 'media';
 
-    // ========================================
-    // 10. CONTAR MODELOS DE EXCEL
-    // ========================================
+    // 11. EXCEL
 
     const resultadoExcel = contarModelosExcel(
       adjuntosNormalizados
     );
 
     let quantity = resultadoExcel.quantity;
-
-    let quantitySource =
-      resultadoExcel.quantity_source;
+    let quantitySource = resultadoExcel.quantity_source;
 
     if (
       quantity === null &&
@@ -1412,48 +1234,37 @@ router.post('/capturas', async (req, res) => {
       payload.quantity !== null &&
       String(payload.quantity).trim() !== ''
     ) {
-      const cantidad = Number(
-        payload.quantity
-      );
+      const cantidad = Number(payload.quantity);
 
-      if (
-        Number.isInteger(cantidad) &&
-        cantidad >= 0
-      ) {
+      if (Number.isInteger(cantidad) && cantidad >= 0) {
         quantity = cantidad;
         quantitySource = 'payload';
       }
     }
 
-    // ========================================
-    // 11. PREPARAR ACTIVIDAD
-    // ========================================
+    // 12. CONSTRUIR ACTIVIDAD
 
     const activity = {
       source_type: 'outlook',
-
-      // ID único del mensaje individual.
       source_email_id: messageId,
+
+      original_message_id: originalMessageId,
+      thread_id: threadId,
 
       title,
 
-      requester_name: textoOpcional(
-        payload.from_name
-      ),
+      requester_name: remitente.name,
+      requester_email: remitente.email,
 
-      requester_email: textoOpcional(
-        payload.from_email
-      ),
+      body_html: bodyHtml,
+      body_plain: bodyPlain,
 
       quantity,
       quantity_source: quantitySource,
       priority,
 
-      activity_type:
-        clasificacion.activity_type,
-
-      catalog_category:
-        clasificacion.catalog_category,
+      activity_type: clasificacion.activity_type,
+      catalog_category: clasificacion.catalog_category,
 
       classification_status:
         clasificacion.classification_status,
@@ -1461,89 +1272,54 @@ router.post('/capturas', async (req, res) => {
       classification_confidence:
         clasificacion.classification_confidence,
 
-      matched_terms:
-        clasificacion.matched_terms,
-
+      matched_terms: clasificacion.matched_terms,
       operational_tags: operationalTags,
 
       observations:
         textoOpcional(payload.observations) ||
+        textoOpcional(bodyPlain) ||
         textoOpcional(payload.body_preview) ||
-        textoOpcional(payload.body),
+        null,
 
       status: 'disponible',
       received_at: receivedAt
     };
 
-    // ========================================
-    // 12. INSERTAR ACTIVIDAD
-    // ========================================
+    // 13. INSERTAR ACTIVIDAD
 
-    const {
-      data: created,
-      error: insertError
-    } = await db
+    const { data: created, error: insertError } = await db
       .from('activities')
       .insert(activity)
       .select('id')
       .single();
 
     if (insertError) {
-      // Otra ejecución pudo insertar el mismo correo
-      // entre la consulta y el INSERT.
-
       if (insertError.code === '23505') {
-        const {
-          data: duplicate,
-          error: lookupError
-        } = await db
+        const { data: duplicate, error: lookupError } = await db
           .from('activities')
           .select('id')
           .eq('source_type', 'outlook')
           .eq('source_email_id', messageId)
           .maybeSingle();
 
-        if (lookupError) {
-          console.error(
-            'ERROR RECUPERANDO DUPLICADO:',
-            lookupError
-          );
-
-          return res.status(500).json({
-            ok: false,
-            complete: false,
-            error:
-              'No se pudo recuperar la actividad duplicada.'
-          });
-        }
+        if (lookupError) throw lookupError;
 
         if (duplicate) {
           return await completarActividadExistente({
             res,
             activityId: duplicate.id,
             attachments: adjuntosNormalizados,
-            message:
-              'Actividad existente verificada correctamente.'
+            payload,
+            datosCorreo,
+            message: 'Actividad existente recuperada correctamente.'
           });
         }
       }
 
-      console.error(
-        'ERROR INSERTANDO ACTIVIDAD:',
-        insertError
-      );
-
-      return res.status(500).json({
-        ok: false,
-        complete: false,
-        error:
-          'No se pudo registrar la actividad.'
-      });
+      throw insertError;
     }
 
-    // ========================================
-    // 13. REGISTRAR HISTORIAL
-    // ========================================
+    // 14. HISTORIAL
 
     const historyRegistered = await asegurarHistorial(
       created.id,
@@ -1552,70 +1328,46 @@ router.post('/capturas', async (req, res) => {
       quantity
     );
 
-    // ========================================
-    // 14. GUARDAR TODOS LOS ARCHIVOS
-    // ========================================
+    // 15. ARCHIVOS
+    // Si no existen adjuntos, el resultado es 0/0/0.
+    // La actividad sigue siendo válida.
 
     const resultadoAdjuntos = await procesarAdjuntos(
       created.id,
       adjuntosNormalizados
     );
 
-    // ========================================
-    // 15. DIAGNÓSTICO
-    // ========================================
+    // 16. DIAGNÓSTICO
 
-    console.log('====== WEBHOOK OUTLOOK ======');
+    console.log('====== RECEPCIÓN COMPLETADA ======');
     console.log('Actividad:', created.id);
-    console.log('Correo:', messageId);
-    console.log('Conversación:', threadId || 'No recibida');
-    console.log(
-      'Mensaje original:',
-      originalMessageId || 'No recibido'
-    );
-
-    console.log(
-      'Categoría:',
-      clasificacion.catalog_category
-    );
-
+    console.log('Mensaje:', messageId);
+    console.log('Conversación:', threadId);
+    console.log('Remitente:', remitente);
+    console.log('Categoría:', clasificacion.catalog_category);
     console.log('Prioridad:', priority);
     console.log('Cantidad:', quantity);
+    console.log('HTML:', Boolean(bodyHtml));
+    console.log('Texto:', Boolean(bodyPlain));
     console.log('Adjuntos:', resultadoAdjuntos);
     console.log('Historial:', historyRegistered);
-    console.log('=============================');
+    console.log('==================================');
 
-    // ========================================
-    // 16. CONFIRMACIÓN PARA APPS SCRIPT
-    // ========================================
+    // 17. RESPUESTA
 
     return responderRecepcion({
       res,
       status: 201,
-
       activityId: created.id,
-
       duplicate: false,
-
       attachments: resultadoAdjuntos,
-
       historyRegistered,
-
-      message:
-        'Actividad registrada correctamente.',
-
+      message: 'Actividad registrada correctamente.',
       extra: {
-        activity_type:
-          clasificacion.activity_type,
-
-        catalog_category:
-          clasificacion.catalog_category,
-
-        operational_tags:
-          operationalTags,
-
+        activity_type: clasificacion.activity_type,
+        catalog_category: clasificacion.catalog_category,
+        operational_tags: operationalTags,
         priority,
-
         status: 'disponible',
 
         classification_status:
@@ -1624,20 +1376,22 @@ router.post('/capturas', async (req, res) => {
         classification_confidence:
           clasificacion.classification_confidence,
 
-        matched_terms:
-          clasificacion.matched_terms,
+        matched_terms: clasificacion.matched_terms,
 
         quantity,
-
-        quantity_source:
-          quantitySource,
+        quantity_source: quantitySource,
 
         message_id: messageId,
-
         thread_id: threadId,
+        original_message_id: originalMessageId,
 
-        original_message_id:
-          originalMessageId,
+        requester_name: remitente.name,
+        requester_email: remitente.email,
+
+        email: {
+          body_html_received: Boolean(bodyHtml),
+          body_plain_received: Boolean(bodyPlain)
+        },
 
         excel: {
           estructura_encontrada:
@@ -1646,22 +1400,21 @@ router.post('/capturas', async (req, res) => {
           archivos_leidos:
             resultadoExcel.archivos_leidos,
 
-          errores:
-            resultadoExcel.errores
+          errores: resultadoExcel.errores
         }
       }
     });
 
   } catch (error) {
-    console.error(
-      'ERROR GENERAL WEBHOOK:',
-      error
-    );
+    console.error('ERROR GENERAL WEBHOOK:', error);
 
     return res.status(500).json({
       ok: false,
       complete: false,
-      error: 'Error interno del servidor'
+      error: 'Error interno del servidor',
+      detail: process.env.NODE_ENV === 'development'
+        ? error.message
+        : undefined
     });
   }
 });
