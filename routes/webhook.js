@@ -2,7 +2,11 @@
 const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
 const XLSX = require('xlsx');
-const { randomUUID, timingSafeEqual } = require('crypto');
+const {
+  randomUUID,
+  timingSafeEqual,
+  createHash
+} = require('crypto');
 
 const {
   clasificarActividad,
@@ -11,16 +15,28 @@ const {
 
 const router = express.Router();
 
+// ========================================
+// CONFIGURACIÓN
+// ========================================
+
 const BUCKET_ADJUNTOS = 'activity-attachments';
 const DIAGNOSTICO_WEBHOOK = true;
 
 const MAX_ADJUNTOS = 100;
 
-// Debe coincidir con Code.gs.
+// Límite del flujo anterior Base64.
 const MAX_ADJUNTO_BYTES = 2 * 1024 * 1024;
 const MAX_JSON_BYTES = Math.floor(3.2 * 1024 * 1024);
 
-const PRIORIDADES_VALIDAS = ['baja', 'media', 'alta', 'urgente'];
+// Límite del flujo nuevo de carga directa.
+const MAX_ADJUNTO_DIRECT_BYTES = 50 * 1024 * 1024;
+
+const PRIORIDADES_VALIDAS = [
+  'baja',
+  'media',
+  'alta',
+  'urgente'
+];
 
 let supabaseAdmin = null;
 
@@ -50,7 +66,7 @@ function getSupabaseAdmin() {
 }
 
 // ========================================
-// UTILIDADES
+// UTILIDADES GENERALES
 // ========================================
 
 function textoOpcional(value) {
@@ -132,6 +148,17 @@ function validarTamanoSolicitud(payload) {
   };
 }
 
+function sha256Buffer(buffer) {
+  return createHash('sha256')
+    .update(buffer)
+    .digest('hex');
+}
+
+function validarSha256(value) {
+  return typeof value === 'string' &&
+    /^[a-f0-9]{64}$/i.test(value);
+}
+
 // ========================================
 // EXTRAER CUERPO DEL CORREO
 // ========================================
@@ -169,7 +196,6 @@ function obtenerContenidoCorreo(payload, tipo) {
       }
     }
 
-    // No se utiliza payload.body si es texto plano.
     return null;
   }
 
@@ -194,8 +220,6 @@ function obtenerContenidoCorreo(payload, tipo) {
     }
   }
 
-  // Compatibilidad con versiones anteriores de Code.gs,
-  // donde body se enviaba directamente como texto.
   if (typeof body === 'string' && body.trim()) {
     return body;
   }
@@ -204,7 +228,7 @@ function obtenerContenidoCorreo(payload, tipo) {
 }
 
 // ========================================
-// EXTRAER REMITENTE ORIGINAL
+// REMITENTE ORIGINAL
 // ========================================
 
 function extraerRemitente(payload) {
@@ -273,8 +297,6 @@ function extraerRemitente(payload) {
 // ========================================
 
 function obtenerIdentificadorMensaje(payload) {
-  // Se prioriza el ID individual de Gmail.
-  // El InternetMessageId original se conserva aparte.
   return textoOpcional(
     payload.gmail_message_id ||
     payload.message_id ||
@@ -284,7 +306,7 @@ function obtenerIdentificadorMensaje(payload) {
 }
 
 // ========================================
-// NORMALIZAR ADJUNTOS
+// NORMALIZAR ADJUNTOS LEGACY
 // ========================================
 
 function normalizarAdjunto(att) {
@@ -339,16 +361,13 @@ function normalizarAdjunto(att) {
     ),
 
     contentDisposition: disposition || null,
-
-    // No se inventa CID ni inline.
     isInline: inlineDeclarado || Boolean(contentId),
-
     contentId
   };
 }
 
 // ========================================
-// BASE64
+// BASE64 LEGACY
 // ========================================
 
 function decodificarAdjunto(contenido) {
@@ -393,9 +412,7 @@ function decodificarAdjunto(contenido) {
 
   if (buffer.length > MAX_ADJUNTO_BYTES) {
     throw new Error(
-      `El archivo supera el límite permitido de ${
-        MAX_ADJUNTO_BYTES
-      } bytes (2 MiB).`
+      'El archivo supera el límite del flujo anterior de 2 MiB.'
     );
   }
 
@@ -480,7 +497,7 @@ function obtenerMimeType(att, nombre, buffer) {
 }
 
 // ========================================
-// EXCEL: CONTAR CÓDIGOS SAP
+// EXCEL
 // ========================================
 
 function normalizarEncabezado(valor = '') {
@@ -492,7 +509,7 @@ function normalizarEncabezado(valor = '') {
     .replace(/[^A-Z0-9]/g, '');
 }
 
-function contarModelosExcel(attachments = []) {
+function analizarBuffersExcel(archivos = []) {
   const codigosUnicos = new Set();
   const archivosLeidos = [];
   const errores = [];
@@ -506,27 +523,26 @@ function contarModelosExcel(attachments = []) {
     'CODIGOPRODUCTO'
   ];
 
-  for (const original of attachments) {
-    const att = normalizarAdjunto(original);
+  for (const archivo of archivos) {
+    const nombre = archivo.name;
+    const buffer = archivo.buffer;
 
-    if (!att?.name || !att.contentBytes) continue;
+    if (!nombre || !Buffer.isBuffer(buffer)) continue;
 
-    const extension = obtenerExtension(att.name);
+    const extension = obtenerExtension(nombre);
 
     if (!['xlsx', 'xlsm', 'xls'].includes(extension)) {
       continue;
     }
 
     try {
-      const buffer = decodificarAdjunto(att.contentBytes);
-
       const workbook = XLSX.read(buffer, {
         type: 'buffer',
         cellDates: false
       });
 
       const diagnosticoArchivo = {
-        archivo: att.name,
+        archivo: nombre,
         hojas: [],
         total_codigos_unicos_archivo: 0
       };
@@ -610,12 +626,12 @@ function contarModelosExcel(attachments = []) {
       diagnosticoArchivo.total_codigos_unicos_archivo =
         codigosArchivo.size;
 
-      archivosLeidos.push(att.name);
+      archivosLeidos.push(nombre);
       diagnostico.push(diagnosticoArchivo);
 
     } catch (error) {
       errores.push({
-        archivo: att.name,
+        archivo: nombre,
         error: error.message
       });
     }
@@ -631,8 +647,51 @@ function contarModelosExcel(attachments = []) {
   };
 }
 
+function contarModelosExcel(attachments = []) {
+  const archivos = [];
+
+  for (const original of attachments) {
+    const att = normalizarAdjunto(original);
+
+    if (!att?.name || !att.contentBytes) continue;
+
+    const extension = obtenerExtension(att.name);
+
+    if (!['xlsx', 'xlsm', 'xls'].includes(extension)) {
+      continue;
+    }
+
+    try {
+      archivos.push({
+        name: att.name,
+        buffer: decodificarAdjunto(att.contentBytes)
+      });
+    } catch (error) {
+      archivos.push({
+        name: att.name,
+        error: error.message
+      });
+    }
+  }
+
+  const resultado = analizarBuffersExcel(
+    archivos.filter(a => Buffer.isBuffer(a.buffer))
+  );
+
+  for (const archivo of archivos) {
+    if (archivo.error) {
+      resultado.errores.push({
+        archivo: archivo.name,
+        error: archivo.error
+      });
+    }
+  }
+
+  return resultado;
+}
+
 // ========================================
-// STORAGE
+// STORAGE: FUNCIONES COMPARTIDAS
 // ========================================
 
 async function obtenerAdjuntosExistentes(activityId) {
@@ -658,23 +717,35 @@ async function obtenerAdjuntosExistentes(activityId) {
   return data || [];
 }
 
-async function objetoStorageCoincide(filePath, bufferEsperado) {
-  if (!filePath) return false;
-
+async function descargarObjetoStorage(filePath) {
   const { data, error } = await getSupabaseAdmin()
     .storage
     .from(BUCKET_ADJUNTOS)
     .download(filePath);
 
-  if (error || !data) return false;
+  if (error || !data) {
+    throw new Error(
+      'No se pudo descargar/verificar el objeto: ' +
+      (error?.message || filePath)
+    );
+  }
 
-  const buffer = Buffer.from(await data.arrayBuffer());
+  return Buffer.from(await data.arrayBuffer());
+}
 
-  return buffer.equals(bufferEsperado);
+async function objetoStorageCoincide(filePath, bufferEsperado) {
+  if (!filePath) return false;
+
+  try {
+    const buffer = await descargarObjetoStorage(filePath);
+    return buffer.equals(bufferEsperado);
+  } catch (_) {
+    return false;
+  }
 }
 
 // ========================================
-// GUARDAR ADJUNTOS
+// STORAGE LEGACY: GUARDAR BASE64
 // ========================================
 
 async function procesarAdjuntos(activityId, attachments = []) {
@@ -691,7 +762,6 @@ async function procesarAdjuntos(activityId, attachments = []) {
   const utilizados = new Set();
 
   for (const original of attachments) {
-    let storagePath = null;
     const att = normalizarAdjunto(original);
 
     try {
@@ -707,9 +777,6 @@ async function procesarAdjuntos(activityId, attachments = []) {
 
       let encontrado = false;
 
-      // Comprobación de idempotencia:
-      // si el mismo archivo ya existe y su contenido coincide,
-      // se considera guardado sin volver a subirlo.
       for (let i = 0; i < existentes.length; i++) {
         if (utilizados.has(i)) continue;
 
@@ -737,7 +804,7 @@ async function procesarAdjuntos(activityId, attachments = []) {
 
       if (encontrado) continue;
 
-      storagePath =
+      const storagePath =
         `${activityId}/${randomUUID()}.${obtenerExtension(nombre)}`;
 
       const { error: uploadError } = await db.storage
@@ -788,15 +855,18 @@ async function procesarAdjuntos(activityId, attachments = []) {
         .single();
 
       if (insertError) {
+        // IMPORTANTE:
+        // No se elimina el archivo de Storage.
+        // Se conserva para poder recuperarlo o registrarlo después.
         throw new Error(
-          'Error guardando metadatos: ' + insertError.message
+          'Archivo almacenado, pero falló el registro de metadatos: ' +
+          insertError.message
         );
       }
 
       existentes.push(metadata);
       utilizados.add(existentes.length - 1);
       resultados.exitosos++;
-      storagePath = null;
 
       console.log('ARCHIVO GUARDADO:', {
         activityId,
@@ -820,19 +890,6 @@ async function procesarAdjuntos(activityId, attachments = []) {
         att?.name,
         error.message
       );
-
-      if (storagePath) {
-        const { error: removeError } = await db.storage
-          .from(BUCKET_ADJUNTOS)
-          .remove([storagePath]);
-
-        if (removeError) {
-          console.error(
-            'ERROR LIMPIANDO ARCHIVO INCOMPLETO:',
-            removeError.message
-          );
-        }
-      }
     }
   }
 
@@ -890,7 +947,7 @@ async function asegurarHistorial(
 }
 
 // ========================================
-// ACTUALIZAR DATOS DEL CORREO EXISTENTE
+// ACTUALIZAR DATOS DEL CORREO
 // ========================================
 
 async function actualizarDatosCorreo(activityId, payload, datos) {
@@ -948,7 +1005,7 @@ async function actualizarDatosCorreo(activityId, payload, datos) {
 }
 
 // ========================================
-// RESPUESTA UNIFICADA
+// RESPUESTA LEGACY
 // ========================================
 
 function responderRecepcion({
@@ -975,7 +1032,6 @@ function responderRecepcion({
   return res.status(status).json({
     ok: complete,
     complete,
-
     activity_id: activityId,
     id: activityId,
     duplicate,
@@ -1003,7 +1059,7 @@ function responderRecepcion({
 }
 
 // ========================================
-// COMPLETAR ACTIVIDAD EXISTENTE
+// COMPLETAR ACTIVIDAD EXISTENTE LEGACY
 // ========================================
 
 async function completarActividadExistente({
@@ -1020,8 +1076,6 @@ async function completarActividadExistente({
     datosCorreo
   );
 
-  // Se intentan reparar adjuntos e historial aunque
-  // la actualización del cuerpo del correo falle.
   const resultadoAdjuntos = await procesarAdjuntos(
     activityId,
     attachments
@@ -1042,10 +1096,7 @@ async function completarActividadExistente({
     .maybeSingle();
 
   if (error || !activity) {
-    console.error(
-      'ERROR RECUPERANDO ACTIVIDAD:',
-      error
-    );
+    console.error('ERROR RECUPERANDO ACTIVIDAD:', error);
 
     return res.status(500).json({
       ok: false,
@@ -1082,6 +1133,848 @@ async function completarActividadExistente({
 }
 
 // ========================================
+// DATOS COMPARTIDOS PARA NUEVA ACTIVIDAD
+// ========================================
+
+function construirDatosActividad(payload) {
+  const title =
+    textoOpcional(payload.subject) || '(Sin asunto)';
+
+  if (title.length > 500) {
+    throw new Error('El asunto supera los 500 caracteres.');
+  }
+
+  const messageId = obtenerIdentificadorMensaje(payload);
+
+  if (!messageId) {
+    throw new Error('Falta el identificador único del mensaje.');
+  }
+
+  const receivedAt = obtenerFecha(payload.received_at);
+
+  if (!receivedAt) {
+    throw new Error('Fecha de recepción inválida.');
+  }
+
+  const bodyHtml = obtenerContenidoCorreo(payload, 'html');
+  const bodyPlain = obtenerContenidoCorreo(payload, 'plain');
+
+  const threadId = textoOpcional(
+    payload.thread_id || payload.gmail_thread_id
+  );
+
+  const originalMessageId = textoOpcional(
+    payload.original_message_id || payload.originalMessageId
+  );
+
+  const remitente = extraerRemitente(payload);
+
+  return {
+    title,
+    messageId,
+    receivedAt,
+    bodyHtml,
+    bodyPlain,
+    threadId,
+    originalMessageId,
+    remitente
+  };
+}
+
+function construirClasificacion(payload, title, bodyPlain, bodyHtml, attachments) {
+  const bodyClasificacion =
+    bodyPlain ||
+    payload.body_preview ||
+    payload.observations ||
+    bodyHtml ||
+    '';
+
+  const clasificacion = clasificarActividad({
+    subject: title,
+    body: bodyClasificacion,
+    attachments
+  });
+
+  const operationalTags = Array.isArray(
+    clasificacion.operational_tags
+  ) ? clasificacion.operational_tags : [];
+
+  const prioridadDetectada = detectarPrioridad({
+    subject: title,
+    body: bodyClasificacion
+  });
+
+  const prioridadRecibida = String(
+    payload.priority || ''
+  ).toLowerCase();
+
+  const priority =
+    prioridadDetectada !== 'media'
+      ? prioridadDetectada
+      : PRIORIDADES_VALIDAS.includes(prioridadRecibida)
+        ? prioridadRecibida
+        : 'media';
+
+  return {
+    clasificacion,
+    operationalTags,
+    priority,
+    bodyClasificacion
+  };
+}
+
+function obtenerCantidadPayload(payload) {
+  if (
+    payload.quantity === undefined ||
+    payload.quantity === null ||
+    String(payload.quantity).trim() === ''
+  ) return { quantity: null, quantitySource: null };
+
+  const cantidad = Number(payload.quantity);
+
+  if (!Number.isInteger(cantidad) || cantidad < 0) {
+    return { quantity: null, quantitySource: null };
+  }
+
+  return {
+    quantity: cantidad,
+    quantitySource: 'payload'
+  };
+}
+
+async function buscarActividadPorMensaje(messageId) {
+  const { data, error } = await getSupabaseAdmin()
+    .from('activities')
+    .select('id')
+    .eq('source_type', 'outlook')
+    .eq('source_email_id', messageId)
+    .maybeSingle();
+
+  if (error) throw error;
+
+  return data || null;
+}
+
+async function crearORecuperarActividad(payload, attachmentsForClassification = []) {
+  const db = getSupabaseAdmin();
+
+  const datos = construirDatosActividad(payload);
+
+  const existente = await buscarActividadPorMensaje(
+    datos.messageId
+  );
+
+  if (existente) {
+    const actualizada = await actualizarDatosCorreo(
+      existente.id,
+      payload,
+      datos
+    );
+
+    if (!actualizada) {
+      throw new Error(
+        'No se pudieron actualizar los datos del correo existente.'
+      );
+    }
+
+    return {
+      activityId: existente.id,
+      duplicate: true,
+      datos
+    };
+  }
+
+  const {
+    clasificacion,
+    operationalTags,
+    priority,
+    bodyClasificacion
+  } = construirClasificacion(
+    payload,
+    datos.title,
+    datos.bodyPlain,
+    datos.bodyHtml,
+    attachmentsForClassification
+  );
+
+  const cantidadPayload = obtenerCantidadPayload(payload);
+
+  const activity = {
+    source_type: 'outlook',
+    source_email_id: datos.messageId,
+
+    original_message_id: datos.originalMessageId,
+    thread_id: datos.threadId,
+
+    title: datos.title,
+
+    requester_name: datos.remitente.name,
+    requester_email: datos.remitente.email,
+
+    body_html: datos.bodyHtml,
+    body_plain: datos.bodyPlain,
+
+    quantity: cantidadPayload.quantity,
+    quantity_source: cantidadPayload.quantitySource,
+
+    priority,
+
+    activity_type: clasificacion.activity_type,
+    catalog_category: clasificacion.catalog_category,
+
+    classification_status: clasificacion.classification_status,
+    classification_confidence: clasificacion.classification_confidence,
+    matched_terms: clasificacion.matched_terms,
+    operational_tags: operationalTags,
+
+    observations:
+      textoOpcional(payload.observations) ||
+      textoOpcional(datos.bodyPlain) ||
+      textoOpcional(payload.body_preview) ||
+      null,
+
+    status: 'disponible',
+    received_at: datos.receivedAt
+  };
+
+  const { data: created, error: insertError } = await db
+    .from('activities')
+    .insert(activity)
+    .select('id')
+    .single();
+
+  if (insertError) {
+    if (insertError.code === '23505') {
+      const duplicate = await buscarActividadPorMensaje(
+        datos.messageId
+      );
+
+      if (duplicate) {
+        const actualizada = await actualizarDatosCorreo(
+          duplicate.id,
+          payload,
+          datos
+        );
+
+        if (!actualizada) {
+          throw new Error(
+            'No se pudieron actualizar los datos de la actividad recuperada.'
+          );
+        }
+
+        return {
+          activityId: duplicate.id,
+          duplicate: true,
+          datos
+        };
+      }
+    }
+
+    throw insertError;
+  }
+
+  return {
+    activityId: created.id,
+    duplicate: false,
+    datos
+  };
+}
+
+// ========================================
+// MANIFEST DE CARGA DIRECTA
+// ========================================
+
+function normalizarElementoManifest(item, index) {
+  if (!item || typeof item !== 'object') {
+    throw new Error(`Manifest inválido en posición ${index}.`);
+  }
+
+  const name = normalizarNombreArchivo(
+    item.name || item.filename || item.fileName
+  );
+
+  const size = Number(item.size);
+  const sha256 = String(item.sha256 || '').toLowerCase();
+
+  if (!Number.isSafeInteger(size) || size <= 0) {
+    throw new Error(`Tamaño inválido para ${name}.`);
+  }
+
+  if (size > MAX_ADJUNTO_DIRECT_BYTES) {
+    throw new Error(
+      `${name} supera el límite de 50 MB.`
+    );
+  }
+
+  if (!validarSha256(sha256)) {
+    throw new Error(`SHA-256 inválido para ${name}.`);
+  }
+
+  const manifestIndex =
+    Number.isInteger(Number(item.index))
+      ? Number(item.index)
+      : index;
+
+  if (manifestIndex < 0 || manifestIndex >= MAX_ADJUNTOS) {
+    throw new Error(`Índice inválido para ${name}.`);
+  }
+
+  const contentDisposition = textoOpcional(
+    item.contentDisposition ??
+    item.content_disposition
+  );
+
+  const contentId = normalizarContentId(
+    item.contentId ??
+    item.content_id
+  );
+
+  const isInline =
+    esVerdadero(item.isInline) ||
+    esVerdadero(item.is_inline);
+
+  const contentType = textoOpcional(
+    item.contentType ||
+    item.mimeType ||
+    item.mime_type
+  ) || 'application/octet-stream';
+
+  return {
+    index: manifestIndex,
+    name,
+    size,
+    sha256,
+    contentType,
+    contentDisposition,
+    isInline,
+    contentId
+  };
+}
+
+function obtenerManifest(payload) {
+  const manifest =
+    payload.manifest ||
+    payload.attachments_manifest ||
+    payload.files ||
+    [];
+
+  if (!Array.isArray(manifest)) {
+    throw new Error('El manifest de archivos debe ser un arreglo.');
+  }
+
+  if (manifest.length > MAX_ADJUNTOS) {
+    throw new Error(
+      `Se supera el máximo de ${MAX_ADJUNTOS} archivos.`
+    );
+  }
+
+  const normalizados = manifest.map(normalizarElementoManifest);
+
+  const indices = new Set();
+
+  for (const item of normalizados) {
+    if (indices.has(item.index)) {
+      throw new Error(
+        `El índice ${item.index} está duplicado en el manifest.`
+      );
+    }
+
+    indices.add(item.index);
+  }
+
+  return normalizados;
+}
+
+function obtenerHostTus() {
+  const supabaseUrl = process.env.SUPABASE_URL;
+
+  if (!supabaseUrl) {
+    throw new Error('Falta SUPABASE_URL.');
+  }
+
+  const parsed = new URL(supabaseUrl);
+  const host = parsed.hostname;
+
+  // Supabase estándar:
+  // https://PROJECT_REF.supabase.co
+  // -> https://PROJECT_REF.storage.supabase.co
+  if (host.endsWith('.supabase.co')) {
+    const projectRef = host.split('.')[0];
+
+    return `https://${projectRef}.storage.supabase.co/storage/v1/upload/resumable`;
+  }
+
+  // Para instalaciones con dominio personalizado,
+  // el endpoint TUS debe configurarse explícitamente.
+  if (process.env.SUPABASE_TUS_ENDPOINT) {
+    return process.env.SUPABASE_TUS_ENDPOINT;
+  }
+
+  throw new Error(
+    'No se pudo determinar el endpoint TUS. Configura SUPABASE_TUS_ENDPOINT.'
+  );
+}
+
+function construirRutaPermanente(activityId, item) {
+  const extension = obtenerExtension(item.name);
+
+  return `${activityId}/${item.index}-${item.sha256}.${extension}`;
+}
+
+// ========================================
+// PREPARAR CARGA DIRECTA
+// POST /preparar-adjuntos
+// ========================================
+
+router.post('/preparar-adjuntos', async (req, res) => {
+  try {
+    const payload = req.body || {};
+
+    if (!validarSecreto(payload.secret)) {
+      return res.status(401).json({
+        ok: false,
+        complete: false,
+        error: 'No autorizado'
+      });
+    }
+
+    const tamano = validarTamanoSolicitud(payload);
+
+    if (!tamano.valido) {
+      return res.status(413).json({
+        ok: false,
+        complete: false,
+        error: 'Los metadatos superan el límite permitido.',
+        request_bytes: tamano.bytes,
+        max_bytes: MAX_JSON_BYTES
+      });
+    }
+
+    const manifest = obtenerManifest(payload);
+
+    // La clasificación usa nombres y metadatos, nunca Base64.
+    const attachmentsForClassification = manifest.map(item => ({
+      name: item.name,
+      filename: item.name,
+      contentType: item.contentType,
+      isInline: item.isInline,
+      contentId: item.contentId
+    }));
+
+    const {
+      activityId,
+      duplicate,
+      datos
+    } = await crearORecuperarActividad(
+      payload,
+      attachmentsForClassification
+    );
+
+    const db = getSupabaseAdmin();
+    const uploads = [];
+
+    for (const item of manifest) {
+      const path = construirRutaPermanente(
+        activityId,
+        item
+      );
+
+      const { data, error } = await db.storage
+        .from(BUCKET_ADJUNTOS)
+        .createSignedUploadUrl(path, {
+          upsert: true
+        });
+
+      if (error) {
+        throw new Error(
+          `No se pudo preparar la carga de ${item.name}: ${error.message}`
+        );
+      }
+
+      if (!data?.signedUrl || !data?.token) {
+        throw new Error(
+          `Supabase no devolvió la autorización para ${item.name}.`
+        );
+      }
+
+      uploads.push({
+        index: item.index,
+        name: item.name,
+        size: item.size,
+        sha256: item.sha256,
+        contentType: item.contentType,
+        contentDisposition: item.contentDisposition,
+        isInline: item.isInline,
+        contentId: item.contentId,
+
+        bucket: BUCKET_ADJUNTOS,
+        path,
+
+        signedUrl: data.signedUrl,
+        token: data.token,
+
+        uploadMethod: item.size > 6 * 1024 * 1024
+          ? 'tus'
+          : 'signed'
+      });
+    }
+
+    const tusEndpoint = obtenerHostTus();
+
+    console.log('CARGA DIRECTA PREPARADA:', {
+      activityId,
+      duplicate,
+      messageId: datos.messageId,
+      files: uploads.length
+    });
+
+    return res.status(200).json({
+      ok: true,
+      complete: false,
+      ready: true,
+
+      activity_id: activityId,
+      duplicate,
+
+      bucket: BUCKET_ADJUNTOS,
+      tus_endpoint: tusEndpoint,
+
+      max_file_bytes: MAX_ADJUNTO_DIRECT_BYTES,
+      tus_chunk_bytes: 6 * 1024 * 1024,
+
+      uploads
+    });
+
+  } catch (error) {
+    console.error('ERROR PREPARANDO CARGA DIRECTA:', error);
+
+    return res.status(500).json({
+      ok: false,
+      complete: false,
+      error: 'No se pudo preparar la carga de archivos.',
+      detail: process.env.NODE_ENV === 'development'
+        ? error.message
+        : undefined
+    });
+  }
+});
+
+// ========================================
+// FINALIZAR CARGA DIRECTA
+// POST /finalizar-captura
+// ========================================
+
+router.post('/finalizar-captura', async (req, res) => {
+  try {
+    const payload = req.body || {};
+
+    if (!validarSecreto(payload.secret)) {
+      return res.status(401).json({
+        ok: false,
+        complete: false,
+        error: 'No autorizado'
+      });
+    }
+
+    const activityId = textoOpcional(
+      payload.activity_id ||
+      payload.activityId
+    );
+
+    if (!activityId) {
+      return res.status(400).json({
+        ok: false,
+        complete: false,
+        error: 'Falta activity_id.'
+      });
+    }
+
+    const manifest = obtenerManifest(payload);
+    const db = getSupabaseAdmin();
+
+    const { data: activity, error: activityError } = await db
+      .from('activities')
+      .select(`
+        id,
+        source_type,
+        source_email_id,
+        activity_type,
+        catalog_category,
+        operational_tags,
+        quantity,
+        quantity_source
+      `)
+      .eq('id', activityId)
+      .maybeSingle();
+
+    if (activityError) throw activityError;
+
+    if (!activity) {
+      return res.status(404).json({
+        ok: false,
+        complete: false,
+        activity_id: activityId,
+        error: 'No se encontró la actividad.'
+      });
+    }
+
+    const archivosVerificados = [];
+    const errores = [];
+
+    let stored = 0;
+
+    // 1. DESCARGAR Y VERIFICAR TODOS LOS OBJETOS.
+    // No se elimina ningún objeto si algo falla.
+
+    for (const item of manifest) {
+      try {
+        const path = construirRutaPermanente(
+          activityId,
+          item
+        );
+
+        const buffer = await descargarObjetoStorage(path);
+
+        if (buffer.length !== item.size) {
+          throw new Error(
+            `Tamaño incorrecto. Esperado: ${item.size}; recibido: ${buffer.length}.`
+          );
+        }
+
+        const hashReal = sha256Buffer(buffer);
+
+        if (hashReal !== item.sha256) {
+          throw new Error(
+            'El SHA-256 del archivo almacenado no coincide.'
+          );
+        }
+
+        archivosVerificados.push({
+          ...item,
+          path,
+          buffer,
+          mimeType: obtenerMimeType(
+            item,
+            item.name,
+            buffer
+          )
+        });
+
+      } catch (error) {
+        errores.push({
+          archivo: item.name,
+          index: item.index,
+          error: error.message
+        });
+      }
+    }
+
+    // 2. REGISTRAR METADATOS SIN DUPLICAR.
+    // La tabla existente no tiene content_disposition;
+    // se conservan is_inline y content_id en sus columnas actuales.
+
+    const existentes = await obtenerAdjuntosExistentes(
+      activityId
+    );
+
+    for (const archivo of archivosVerificados) {
+      try {
+        const existente = existentes.find(
+          row => row.file_path === archivo.path
+        );
+
+        if (existente) {
+          if (
+            Number(existente.file_size) !== archivo.size ||
+            existente.file_name !== archivo.name
+          ) {
+            throw new Error(
+              'Ya existe un registro con la misma ruta, pero sus metadatos no coinciden.'
+            );
+          }
+
+          stored++;
+          continue;
+        }
+
+        const { data, error } = await db
+          .from('activity_attachments')
+          .insert({
+            activity_id: activityId,
+            file_name: archivo.name,
+            file_path: archivo.path,
+            file_size: archivo.size,
+            mime_type: archivo.mimeType,
+            is_inline: archivo.isInline,
+            content_id: archivo.contentId
+          })
+          .select(`
+            id,
+            file_name,
+            file_path,
+            file_size,
+            mime_type,
+            is_inline,
+            content_id
+          `)
+          .single();
+
+        if (error) {
+          // El objeto permanece guardado en Storage.
+          throw new Error(
+            'El archivo está en Storage, pero falló el registro de metadatos: ' +
+            error.message
+          );
+        }
+
+        existentes.push(data);
+        stored++;
+
+      } catch (error) {
+        errores.push({
+          archivo: archivo.name,
+          index: archivo.index,
+          error: error.message
+        });
+      }
+    }
+
+    // 3. RECALCULAR CANTIDAD DESDE LOS EXCEL VERIFICADOS.
+
+    const resultadoExcel = analizarBuffersExcel(
+      archivosVerificados.map(archivo => ({
+        name: archivo.name,
+        buffer: archivo.buffer
+      }))
+    );
+
+    let quantity = activity.quantity;
+    let quantitySource = activity.quantity_source;
+
+    if (resultadoExcel.quantity !== null) {
+      quantity = resultadoExcel.quantity;
+      quantitySource = 'excel';
+
+      const { error: quantityError } = await db
+        .from('activities')
+        .update({
+          quantity,
+          quantity_source: quantitySource
+        })
+        .eq('id', activityId);
+
+      if (quantityError) {
+        errores.push({
+          archivo: '(cantidad Excel)',
+          error: quantityError.message
+        });
+      }
+    }
+
+    // 4. HISTORIAL.
+
+    const clasificacion = {
+      activity_type: activity.activity_type,
+      catalog_category: activity.catalog_category
+    };
+
+    const operationalTags = Array.isArray(
+      activity.operational_tags
+    ) ? activity.operational_tags : [];
+
+    const historyRegistered = await asegurarHistorial(
+      activityId,
+      clasificacion,
+      operationalTags,
+      quantity
+    );
+
+    // 5. CONFIRMAR DATOS DEL CORREO.
+
+    const datosCorreo = {
+      bodyHtml: obtenerContenidoCorreo(payload, 'html'),
+      bodyPlain: obtenerContenidoCorreo(payload, 'plain'),
+      threadId: textoOpcional(
+        payload.thread_id || payload.gmail_thread_id
+      ),
+      originalMessageId: textoOpcional(
+        payload.original_message_id ||
+        payload.originalMessageId
+      )
+    };
+
+    const emailDataUpdated = await actualizarDatosCorreo(
+      activityId,
+      payload,
+      datosCorreo
+    );
+
+    // 6. CONFIRMACIÓN FINAL.
+
+    const received = manifest.length;
+    const failed = errores.length;
+
+    const complete =
+      received === stored &&
+      failed === 0 &&
+      historyRegistered === true &&
+      emailDataUpdated === true;
+
+    console.log('====== FINALIZACIÓN CARGA DIRECTA ======');
+    console.log('Actividad:', activityId);
+    console.log('Archivos recibidos:', received);
+    console.log('Archivos verificados y registrados:', stored);
+    console.log('Errores:', failed);
+    console.log('Historial:', historyRegistered);
+    console.log('Datos correo:', emailDataUpdated);
+    console.log('Completo:', complete);
+    console.log('========================================');
+
+    return res.status(complete ? 200 : 500).json({
+      ok: complete,
+      complete,
+
+      activity_id: activityId,
+
+      attachments: {
+        received,
+        stored,
+        failed,
+        errors: errores
+      },
+
+      history_registered: historyRegistered,
+      email_data_updated: emailDataUpdated,
+
+      quantity,
+      quantity_source: quantitySource,
+
+      excel: {
+        estructura_encontrada: resultadoExcel.estructura_encontrada,
+        archivos_leidos: resultadoExcel.archivos_leidos,
+        errores: resultadoExcel.errores
+      },
+
+      message: complete
+        ? 'Actividad y archivos almacenados y verificados correctamente.'
+        : 'La recepción todavía está incompleta. Se puede reintentar la finalización.'
+    });
+
+  } catch (error) {
+    console.error('ERROR FINALIZANDO CARGA DIRECTA:', error);
+
+    return res.status(500).json({
+      ok: false,
+      complete: false,
+      error: 'No se pudo finalizar la recepción.',
+      detail: process.env.NODE_ENV === 'development'
+        ? error.message
+        : undefined
+    });
+  }
+});
+
+// ========================================
 // DIAGNÓSTICO
 // ========================================
 
@@ -1090,26 +1983,39 @@ router.get('/diagnostico', (req, res) => {
     ok: true,
     webhook: 'activo',
 
+    endpoints: {
+      legacy: '/capturas',
+      preparar_adjuntos: '/preparar-adjuntos',
+      finalizar_captura: '/finalizar-captura'
+    },
+
     configuracion: {
       webhook_secret: Boolean(process.env.WEBHOOK_SECRET),
       supabase_url: Boolean(process.env.SUPABASE_URL),
       supabase_service_role_key: Boolean(
         process.env.SUPABASE_SERVICE_ROLE_KEY
+      ),
+      supabase_tus_endpoint: Boolean(
+        process.env.SUPABASE_TUS_ENDPOINT
       )
     },
 
     limites: {
       max_json_bytes: MAX_JSON_BYTES,
-      max_adjunto_bytes: MAX_ADJUNTO_BYTES,
-      max_adjuntos: MAX_ADJUNTOS
+      max_adjunto_legacy_bytes: MAX_ADJUNTO_BYTES,
+      max_adjunto_direct_bytes: MAX_ADJUNTO_DIRECT_BYTES,
+      max_adjuntos: MAX_ADJUNTOS,
+      tus_chunk_bytes: 6 * 1024 * 1024
     },
 
-    bucket: BUCKET_ADJUNTOS
+    bucket: BUCKET_ADJUNTOS,
+    almacenamiento: 'permanente_por_activity_id'
   });
 });
 
 // ========================================
-// POST /api/webhook/capturas
+// POST /capturas
+// FLUJO ANTERIOR COMPATIBLE
 // ========================================
 
 router.post('/capturas', async (req, res) => {
@@ -1126,7 +2032,7 @@ router.post('/capturas', async (req, res) => {
       });
     }
 
-    // 2. VALIDAR TAMAÑO TOTAL DEL JSON
+    // 2. TAMAÑO JSON
 
     const tamano = validarTamanoSolicitud(payload);
 
@@ -1173,7 +2079,6 @@ router.post('/capturas', async (req, res) => {
     const db = getSupabaseAdmin();
 
     // 3. ASUNTO
-    // Un mensaje sin asunto sí puede generar actividad.
 
     const title =
       textoOpcional(payload.subject) || '(Sin asunto)';
@@ -1218,7 +2123,7 @@ router.post('/capturas', async (req, res) => {
       });
     }
 
-    // 6. CUERPO DEL CORREO
+    // 6. CUERPO
 
     const bodyHtml = obtenerContenidoCorreo(payload, 'html');
     const bodyPlain = obtenerContenidoCorreo(payload, 'plain');
@@ -1230,11 +2135,11 @@ router.post('/capturas', async (req, res) => {
       originalMessageId
     };
 
-    // 7. REMITENTE ORIGINAL
+    // 7. REMITENTE
 
     const remitente = extraerRemitente(payload);
 
-    // 8. ADJUNTOS
+    // 8. ADJUNTOS BASE64
 
     const attachments = Array.isArray(payload.attachments)
       ? payload.attachments
@@ -1262,7 +2167,6 @@ router.post('/capturas', async (req, res) => {
         });
       }
 
-      // Validación anticipada de Base64 y tamaño.
       try {
         decodificarAdjunto(att.contentBytes);
       } catch (error) {
@@ -1276,7 +2180,7 @@ router.post('/capturas', async (req, res) => {
       }
     }
 
-    // 9. BUSCAR ACTIVIDAD EXISTENTE POR ID DE GMAIL
+    // 9. DUPLICADOS
 
     const { data: existing, error: duplicateError } = await db
       .from('activities')
@@ -1305,46 +2209,20 @@ router.post('/capturas', async (req, res) => {
 
     // 10. CLASIFICACIÓN
 
-    const bodyClasificacion =
-      bodyPlain ||
-      payload.body_preview ||
-      payload.observations ||
-      bodyHtml ||
-      '';
-
-    const datosClasificacion = {
-      subject: title,
-      body: bodyClasificacion,
-      attachments: adjuntosNormalizados
-    };
-
-    const clasificacion = clasificarActividad(
-      datosClasificacion
+    const {
+      clasificacion,
+      operationalTags,
+      priority,
+      bodyClasificacion
+    } = construirClasificacion(
+      payload,
+      title,
+      bodyPlain,
+      bodyHtml,
+      adjuntosNormalizados
     );
 
-    const operationalTags = Array.isArray(
-      clasificacion.operational_tags
-    ) ? clasificacion.operational_tags : [];
-
-    // 11. PRIORIDAD
-
-    const prioridadDetectada = detectarPrioridad({
-      subject: title,
-      body: bodyClasificacion
-    });
-
-    const prioridadRecibida = String(
-      payload.priority || ''
-    ).toLowerCase();
-
-    const priority =
-      prioridadDetectada !== 'media'
-        ? prioridadDetectada
-        : PRIORIDADES_VALIDAS.includes(prioridadRecibida)
-          ? prioridadRecibida
-          : 'media';
-
-    // 12. EXCEL
+    // 11. EXCEL
 
     const resultadoExcel = contarModelosExcel(
       adjuntosNormalizados
@@ -1353,21 +2231,13 @@ router.post('/capturas', async (req, res) => {
     let quantity = resultadoExcel.quantity;
     let quantitySource = resultadoExcel.quantity_source;
 
-    if (
-      quantity === null &&
-      payload.quantity !== undefined &&
-      payload.quantity !== null &&
-      String(payload.quantity).trim() !== ''
-    ) {
-      const cantidad = Number(payload.quantity);
-
-      if (Number.isInteger(cantidad) && cantidad >= 0) {
-        quantity = cantidad;
-        quantitySource = 'payload';
-      }
+    if (quantity === null) {
+      const cantidadPayload = obtenerCantidadPayload(payload);
+      quantity = cantidadPayload.quantity;
+      quantitySource = cantidadPayload.quantitySource;
     }
 
-    // 13. CONSTRUIR ACTIVIDAD
+    // 12. ACTIVIDAD
 
     const activity = {
       source_type: 'outlook',
@@ -1406,7 +2276,7 @@ router.post('/capturas', async (req, res) => {
       received_at: receivedAt
     };
 
-    // 14. INSERTAR ACTIVIDAD
+    // 13. INSERTAR
 
     const { data: created, error: insertError } = await db
       .from('activities')
@@ -1415,8 +2285,6 @@ router.post('/capturas', async (req, res) => {
       .single();
 
     if (insertError) {
-      // Recuperación si otra petición insertó el mismo mensaje
-      // entre la consulta de duplicados y este INSERT.
       if (insertError.code === '23505') {
         const { data: duplicate, error: lookupError } = await db
           .from('activities')
@@ -1442,7 +2310,7 @@ router.post('/capturas', async (req, res) => {
       throw insertError;
     }
 
-    // 15. HISTORIAL
+    // 14. HISTORIAL
 
     const historyRegistered = await asegurarHistorial(
       created.id,
@@ -1451,7 +2319,7 @@ router.post('/capturas', async (req, res) => {
       quantity
     );
 
-    // 16. ARCHIVOS
+    // 15. ARCHIVOS
 
     const resultadoAdjuntos = await procesarAdjuntos(
       created.id,
@@ -1472,7 +2340,7 @@ router.post('/capturas', async (req, res) => {
     console.log('Historial:', historyRegistered);
     console.log('=======================');
 
-    // 17. RESPUESTA
+    // 16. RESPUESTA
 
     return responderRecepcion({
       res,
