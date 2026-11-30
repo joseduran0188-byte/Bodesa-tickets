@@ -1,4 +1,3 @@
-
 extends ../layout
 
 mixin paginacion
@@ -60,43 +59,10 @@ block content
             div
                 h1 Capturas / Actividades
                 p Bienvenido, #{user.full_name || user.email}
-
-        //- DIAGNÓSTICO
-        .debug-dashboard(
-            style='background:#fff3cd; color:#664d03; padding:15px; margin:15px 0; border:2px solid #ffca2c; border-radius:8px;'
-        )
-            h3(style='margin-top:0;') DIAGNÓSTICO DE PLANTILLA
-
-            p
-                strong Versión:
-                |  DASHBOARD CATEGORÍAS, ETIQUETAS, RESPONSABLES Y FILTRO POR FECHA
-
-            p
-                strong Rol:
-                |  #{user.role}
-
-            p
-                strong Registros recibidos en esta consulta:
-                |  #{activities.length}
-
-            p
-                strong Página actual:
-                |  #{paginaActual}
-
-            p
-                strong Total de páginas:
-                |  #{totalPaginas}
-
-            p
-                strong Total de actividades encontradas:
-                |  #{totalActividades}
-
-            p
-                strong Periodo:
-                if periodoFiltro === 'hoy'
-                    |  Actividades recibidas hoy
-                else
-                    |  Todas las actividades
+            .activity-page-nav(style='display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 20px;')
+                a.btn.btn-secondary(href=dashboardUrl + '/tablero') Tablero
+                a.btn.btn-secondary(href=dashboardUrl + '/mi-trabajo') Mi trabajo
+                a.btn.btn-secondary(href=dashboardUrl + '/metricas') Métricas
 
         //- RESUMEN GENERAL
         if resumenActividades
@@ -295,6 +261,7 @@ block content
                         tr
                             th Título
                             th Remitente
+                            th Recibida / antigüedad
                             th Categoría
                             th Etiquetas
                             th Tipo
@@ -310,6 +277,16 @@ block content
                                 td.ticket-title= act.title
 
                                 td= act.requester_email || '—'
+
+                                - const fechaRecepcion = act.received_at || act.created_at
+                                - const diasAntiguedad = fechaRecepcion ? Math.max(0, Math.floor((Date.now() - new Date(fechaRecepcion).getTime()) / 86400000)) : null
+                                td
+                                    if fechaRecepcion
+                                        strong= new Date(fechaRecepcion).toLocaleString('es-MX', { timeZone: 'America/Mexico_City', dateStyle: 'short', timeStyle: 'short' })
+                                        br
+                                        small.text-muted= (act.received_at ? 'Antigüedad: ' : 'Antigüedad aproximada (fecha de registro): ') + diasAntiguedad + (diasAntiguedad === 1 ? ' día' : ' días')
+                                    else
+                                        span.text-muted Sin fecha
 
                                 td
                                     span.badge

@@ -1221,4 +1221,22 @@ footer {
                     min-height: 500px;
                 }
             }
-
+/* Complemento visual para las vistas de Actividades Bodesa.
+   Se puede agregar al final de public/css/style.css. */
+.activity-page-nav a,
+.page-header .btn { white-space: nowrap; }
+.activity-age { line-height: 1.45; }
+.metricas-estado { display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; margin:12px 0 18px; color:#64748b; font-size:.88rem; }
+.metricas-resumen { margin-bottom:18px; }
+.metricas-numero { font-size:2rem; font-weight:750; margin:8px 0 0; color:var(--primary); }
+.metricas-nota { padding:14px 16px; border:1px solid #dbe3ef; border-radius:10px; background:#f8fafc; color:#475569; line-height:1.55; margin:18px 0; }
+.metricas-ambiguas { margin-bottom:22px; }
+.metricas-ambiguas .detail-card { background:#fafafa; }
+.metricas-ambiguas .metricas-numero { color:#a16207; }
+.kanban-card .activity-age { padding:5px 0; border-bottom:1px solid #e2e8f0; }
+.kanban-card-actions form input[name="responsible_name"] { box-sizing:border-box; }
+@media (max-width: 760px) {
+  .metricas-estado { align-items:flex-start; flex-direction:column; }
+  .tickets-table-wrapper { overflow-x:auto; }
+  .activity-page-nav { margin-bottom:16px; }
+}

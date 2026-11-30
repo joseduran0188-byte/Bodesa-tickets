@@ -1,4 +1,3 @@
-
 extends ../layout
 
 block content
@@ -8,7 +7,10 @@ block content
         h1 Mi trabajo
         p Actividades que tienes asignadas actualmente
 
-      a.btn.btn-secondary(href=dashboardUrl) Todas las capturas
+      div(style='display:flex;gap:8px;flex-wrap:wrap;')
+        a.btn.btn-secondary(href=dashboardUrl) Todas las capturas
+        a.btn.btn-secondary(href=dashboardUrl + '/tablero') Tablero
+        a.btn.btn-secondary(href=dashboardUrl + '/metricas') Métricas
 
     if misActividades && misActividades.length
       .tickets-table-wrapper
@@ -19,11 +21,16 @@ block content
               th Tipo
               th Prioridad
               th Estado
+              th Recibida / antigüedad
               th Tomada
+              th Tiempo en proceso
               th Acciones
           tbody
             each act in misActividades
               tr
+                - const fechaBase = act.received_at || act.created_at
+                - const diasAntiguedad = fechaBase ? Math.max(0, Math.floor((Date.now() - new Date(fechaBase).getTime()) / 86400000)) : null
+                - const horasProceso = act.started_at ? Math.max(0, Math.floor((Date.now() - new Date(act.started_at).getTime()) / 3600000)) : null
                 td.ticket-title
                   a(href=dashboardUrl + '/' + act.id)= act.title
                 td= act.activity_type || '—'
@@ -31,7 +38,15 @@ block content
                   span(class='badge badge-' + (act.priority === 'urgente' ? 'alta' : act.priority))= act.priority
                 td
                   span(class='badge badge-estado-' + act.status)= act.status
+                td
+                  if fechaBase
+                    = new Date(fechaBase).toLocaleDateString('es-MX', { timeZone: 'America/Mexico_City' })
+                    br
+                    small.text-muted= (act.received_at ? 'Antigüedad: ' : 'Aprox.: ') + diasAntiguedad + ' días'
+                  else
+                    | —
                 td= act.started_at ? new Date(act.started_at).toLocaleString('es-MX', { timeZone: 'America/Mexico_City' }) : '—'
+                td= horasProceso === null ? '—' : (horasProceso >= 24 ? Math.floor(horasProceso / 24) + ' días ' + (horasProceso % 24) + ' h' : horasProceso + ' h')
                 td.actions
                   .action-buttons
                     a.action-btn.action-view(href=dashboardUrl + '/' + act.id)

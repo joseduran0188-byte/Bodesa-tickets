@@ -1,4 +1,3 @@
-
 const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
 
@@ -768,11 +767,11 @@ router.get('/', async (req, res) => {
       error
     } = await consulta
       .order('received_at', {
-        ascending: false,
+        ascending: true,
         nullsFirst: false
       })
       .order('created_at', {
-        ascending: false
+        ascending: true
       })
       .range(desde, hasta);
 
@@ -917,66 +916,191 @@ router.get('/', async (req, res) => {
 // MÉTRICAS DE PRODUCTIVIDAD
 // ========================================
 
-router.get('/metricas', async (req, res) => {
-  try {
-    const diasSolicitados = Number.parseInt(
-      req.query.dias,
-      10
-    );
+// ========================================
+// MÉTRICAS BASADAS EN EVENTOS AUDITABLES
+// No utiliza metricas_productividad porque su atribución histórica
+// puede asignar validaciones al usuario equivocado.
+// ========================================
 
-    const dias = Number.isInteger(diasSolicitados)
-      ? Math.min(Math.max(diasSolicitados, 1), 365)
-      : 30;
+async function consultarTodosLosRegistros(query, etiqueta) {
+  const TAMANO = 1000;
+  const resultados = [];
+  let desde = 0;
 
-    const {
-      data: metricas,
-      error
-    } = await req.supabase.rpc(
-      'metricas_productividad',
-      {
-        p_dias: dias
-      }
-    );
-
+  while (true) {
+    const { data, error } = await query.range(desde, desde + TAMANO - 1);
     if (error) {
-      console.error('ERROR MÉTRICAS:', error);
+      console.error(`ERROR CONSULTANDO ${etiqueta}:`, error);
+      throw error;
+    }
+    const bloque = data || [];
+    resultados.push(...bloque);
+    if (bloque.length < TAMANO) break;
+    desde += TAMANO;
+  }
+  return resultados;
+}
 
-      return res.status(500).send(
-        'No se pudieron cargar las métricas'
+function fechaISODesdeDias(dias) {
+  const fecha = new Date();
+  fecha.setDate(fecha.getDate() - dias);
+  return fecha.toISOString();
+}
+
+async function construirMetricasEventos(supabase, dias) {
+  const desde = fechaISODesdeDias(dias);
+  const hasta = new Date().toISOString();
+
+  const [historial, asignaciones] = await Promise.all([
+    consultarTodosLosRegistros(
+      supabase.from('activity_history')
+        .select('id, activity_id, actor_id, action, created_at, metadata')
+        .gte('created_at', desde)
+        .lte('created_at', hasta)
+        .order('created_at', { ascending: true }),
+      'HISTORIAL DE ACTIVIDADES'
+    ),
+    consultarTodosLosRegistros(
+      supabase.from('activity_assignments')
+        .select('id, activity_id, collaborator_id, responsible_name, taken_at, released_at, release_reason')
+        .lte('taken_at', hasta)
+        .or(`released_at.is.null,released_at.gte.${desde}`)
+        .order('taken_at', { ascending: true }),
+      'ASIGNACIONES DE ACTIVIDADES'
+    )
+  ]);
+
+  const asignacionesPorActividad = new Map();
+  for (const asignacion of asignaciones) {
+    if (!asignacionesPorActividad.has(asignacion.activity_id)) {
+      asignacionesPorActividad.set(asignacion.activity_id, []);
+    }
+    asignacionesPorActividad.get(asignacion.activity_id).push(asignacion);
+  }
+
+  const colaboradores = new Map();
+  const ambiguas = { terminadas: 0, validadas: 0, liberadas: 0 };
+  const obtenerColaborador = (id, nombreFallback) => {
+    const clave = id || `sin-id:${nombreFallback || 'desconocido'}`;
+    if (!colaboradores.has(clave)) {
+      colaboradores.set(clave, {
+        collaborator_id: id || null,
+        full_name: nombreFallback || 'Sin atribución',
+        email: '', tomadas: 0, terminadas: 0, validadas: 0, liberadas: 0
+      });
+    }
+    return colaboradores.get(clave);
+  };
+
+  const asignacionActivaEn = (actividadId, instante) => {
+    const t = new Date(instante).getTime();
+    return (asignacionesPorActividad.get(actividadId) || []).filter(a => {
+      const inicio = new Date(a.taken_at).getTime();
+      const fin = a.released_at ? new Date(a.released_at).getTime() : Infinity;
+      return Number.isFinite(t) && inicio <= t && fin >= t;
+    });
+  };
+
+  const accionesTomar = new Set(['tomar', 'tomar_actividad']);
+  for (const evento of historial) {
+    const accion = String(evento.action || '').toLowerCase();
+    const metadata = evento.metadata && typeof evento.metadata === 'object'
+      ? evento.metadata : {};
+
+    if (accionesTomar.has(accion)) {
+      const a = (asignacionesPorActividad.get(evento.activity_id) || [])
+        .filter(x => x.collaborator_id === evento.actor_id &&
+          Math.abs(new Date(x.taken_at).getTime() - new Date(evento.created_at).getTime()) < 5 * 60 * 1000)
+        .sort((x, y) => Math.abs(new Date(x.taken_at) - new Date(evento.created_at)) - Math.abs(new Date(y.taken_at) - new Date(evento.created_at)));
+      const asignacion = a[0];
+      const persona = obtenerColaborador(
+        asignacion?.collaborator_id || evento.actor_id,
+        asignacion?.responsible_name
       );
+      persona.tomadas += 1;
+      continue;
     }
 
-    const totales = (metricas || []).reduce(
-      (acc, m) => {
-        acc.tomadas += Number(m.tomadas) || 0;
-        acc.terminadas += Number(m.terminadas) || 0;
-        acc.validadas += Number(m.validadas) || 0;
-        acc.liberadas += Number(m.liberadas) || 0;
+    let campo = null;
+    if (accion === 'enviar_validacion' || accion === 'terminar' || accion === 'marcar_terminada') campo = 'terminadas';
+    if (accion === 'validar') campo = 'validadas';
+    if (accion === 'liberar') campo = 'liberadas';
+    if (!campo) continue;
 
-        return acc;
-      },
-      {
-        tomadas: 0,
-        terminadas: 0,
-        validadas: 0,
-        liberadas: 0
+    let idResponsable = null;
+    if (campo === 'validadas') {
+      idResponsable = metadata.previous_responsible_id || metadata.responsible_id || null;
+    }
+
+    let candidatas = idResponsable
+      ? (asignacionesPorActividad.get(evento.activity_id) || []).filter(a => a.collaborator_id === idResponsable)
+      : asignacionActivaEn(evento.activity_id, evento.created_at);
+
+    if (candidatas.length === 1) {
+      const a = candidatas[0];
+      const persona = obtenerColaborador(a.collaborator_id, a.responsible_name);
+      persona[campo] += 1;
+    } else {
+      ambiguas[campo] += 1;
+    }
+  }
+
+  const ids = [...new Set([...colaboradores.values()].map(x => x.collaborator_id).filter(Boolean))];
+  if (ids.length) {
+    const perfiles = await consultarTodosLosRegistros(
+      supabase.from('profiles').select('id, full_name, email').in('id', ids),
+      'PERFILES DE COLABORADORES'
+    );
+    const porId = new Map(perfiles.map(p => [p.id, p]));
+    for (const persona of colaboradores.values()) {
+      const perfil = persona.collaborator_id ? porId.get(persona.collaborator_id) : null;
+      if (perfil) {
+        persona.full_name = perfil.full_name || persona.full_name;
+        persona.email = perfil.email || '';
       }
-    );
+    }
+  }
 
-    return res.render(
-      'actividades/metricas',
-      renderData(req, {
-        title: 'Métricas de Productividad',
-        metricas: metricas || [],
-        totales,
-        dias
-      })
-    );
+  const metricas = [...colaboradores.values()].sort((a, b) =>
+    (b.validadas + b.terminadas + b.tomadas) - (a.validadas + a.terminadas + a.tomadas)
+  );
+  const totales = metricas.reduce((acc, m) => {
+    acc.tomadas += m.tomadas;
+    acc.terminadas += m.terminadas;
+    acc.validadas += m.validadas;
+    acc.liberadas += m.liberadas;
+    return acc;
+  }, { tomadas: 0, terminadas: 0, validadas: 0, liberadas: 0 });
 
+  return { metricas, totales, ambiguas, actualizadoEn: hasta };
+}
+
+async function responderMetricas(req, res, json = false) {
+  const n = Number.parseInt(req.query.dias, 10);
+  const dias = Number.isInteger(n) ? Math.min(Math.max(n, 1), 365) : 30;
+  const resultado = await construirMetricasEventos(req.supabase, dias);
+  if (json) return res.json({ ok: true, dias, ...resultado });
+  return res.render('actividades/metricas', renderData(req, {
+    title: 'Métricas de Productividad', dias, ...resultado
+  }));
+}
+
+// Debe declararse antes de la ruta dinámica /:id.
+router.get('/metricas/datos', async (req, res) => {
+  try {
+    return await responderMetricas(req, res, true);
   } catch (err) {
-    console.error('ERROR INTERNO MÉTRICAS:', err);
+    console.error('ERROR API MÉTRICAS:', err);
+    return res.status(500).json({ ok: false, error: 'No se pudieron actualizar las métricas.' });
+  }
+});
 
-    return res.status(500).send('Error interno');
+router.get('/metricas', async (req, res) => {
+  try {
+    return await responderMetricas(req, res, false);
+  } catch (err) {
+    console.error('ERROR MÉTRICAS:', err);
+    return res.status(500).send('No se pudieron cargar las métricas');
   }
 });
 
@@ -999,7 +1123,8 @@ router.get('/mi-trabajo', async (req, res) => {
         'devuelta'
       ])
       .order('started_at', {
-        ascending: false
+        ascending: true,
+        nullsFirst: false
       });
 
     if (error) {
@@ -1120,10 +1245,9 @@ router.get('/tablero', async (req, res) => {
           return prioridadB - prioridadA;
         }
 
-        return (
-          new Date(b.created_at).getTime() -
-          new Date(a.created_at).getTime()
-        );
+        const fechaA = new Date(a.received_at || a.created_at || 0).getTime();
+        const fechaB = new Date(b.received_at || b.created_at || 0).getTime();
+        return fechaA - fechaB;
       });
     });
 

@@ -1,5 +1,11 @@
-
 extends ../layout
+
+mixin antiguedad(act)
+  - const fechaBase = act.received_at || act.created_at
+  - const dias = fechaBase ? Math.max(0, Math.floor((Date.now() - new Date(fechaBase).getTime()) / 86400000)) : null
+  if fechaBase
+    .activity-age(style='font-size:12px;color:#64748b;margin:6px 0;')
+      | Recibida: #{new Date(fechaBase).toLocaleDateString('es-MX', { timeZone: 'America/Mexico_City' })} · #{act.received_at ? 'Antigüedad' : 'Antigüedad aproximada'}: #{dias} días
 
 block content
   .container(style="max-width:1400px")
@@ -26,6 +32,7 @@ block content
             each act in columnas.disponible
               .kanban-card
                 .kanban-card-title= act.title
+                +antiguedad(act)
 
                 .kanban-card-meta
                   if act.activity_type
@@ -43,6 +50,7 @@ block content
                     method='POST'
                     action=dashboardUrl + '/' + act.id + '/tomar'
                   )
+                    input(type='text' name='responsible_name' placeholder='Nombre del responsable' maxlength='120' autocomplete='off' required style='width:100%;padding:7px;border:1px solid #cbd5e1;border-radius:6px;margin-bottom:6px;')
                     button.btn.btn-primary.btn-sm(type='submit') Tomar
 
                   a.btn.btn-secondary.btn-sm(
@@ -62,6 +70,7 @@ block content
             each act in columnas.en_proceso
               .kanban-card
                 .kanban-card-title= act.title
+                +antiguedad(act)
 
                 .kanban-card-meta
                   if act.activity_type
@@ -106,6 +115,7 @@ block content
             each act in columnas.pendiente_validacion
               .kanban-card
                 .kanban-card-title= act.title
+                +antiguedad(act)
 
                 .kanban-card-meta
                   if act.activity_type
@@ -150,6 +160,7 @@ block content
             each act in columnas.devuelta
               .kanban-card
                 .kanban-card-title= act.title
+                +antiguedad(act)
 
                 .kanban-card-meta
                   if act.activity_type
@@ -162,6 +173,7 @@ block content
                     method='POST'
                     action=dashboardUrl + '/' + act.id + '/tomar'
                   )
+                    input(type='text' name='responsible_name' placeholder='Nombre del responsable' maxlength='120' autocomplete='off' required style='width:100%;padding:7px;border:1px solid #cbd5e1;border-radius:6px;margin-bottom:6px;')
                     button.btn.btn-primary.btn-sm(type='submit') Retomar
 
                   a.btn.btn-secondary.btn-sm(
@@ -181,6 +193,7 @@ block content
             each act in columnas.validada.slice(0, 15)
               .kanban-card.validada-card
                 .kanban-card-title= act.title
+                +antiguedad(act)
 
                 .kanban-card-meta
                   span.badge.badge-estado-validada Validada

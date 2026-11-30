@@ -1,67 +1,185 @@
 extends ../layout
 
 block content
-  .container
+  .container.metricas-page(data-metricas-url=dashboardUrl + '/metricas/datos' data-dias=dias)
     .page-header
       div
-        h1 Métricas de Productividad
-        p Últimos #{dias} días · Capturas / Actividades
-
-      div(style="display:flex;gap:10px;align-items:center")
+        h1 Métricas de productividad
+        p Últimos #{dias} días · Actividades registradas en el historial
+      div(style='display:flex;gap:10px;align-items:center;flex-wrap:wrap')
         a.btn.btn-secondary(href=dashboardUrl) Volver a actividades
-        form(method="GET" action=dashboardUrl + "/metricas" style="display:flex;gap:8px")
-          select(name="dias" onchange="this.form.submit()")
-            option(value="7" selected=dias==7) 7 días
-            option(value="15" selected=dias==15) 15 días
-            option(value="30" selected=dias==30) 30 días
-            option(value="60" selected=dias==60) 60 días
-            option(value="90" selected=dias==90) 90 días
+        form(method='GET' action=dashboardUrl + '/metricas' style='display:flex;gap:8px')
+          select(name='dias' aria-label='Periodo de métricas' onchange='this.form.submit()')
+            option(value='7' selected=dias===7) 7 días
+            option(value='15' selected=dias===15) 15 días
+            option(value='30' selected=dias===30) 30 días
+            option(value='60' selected=dias===60) 60 días
+            option(value='90' selected=dias===90) 90 días
+            option(value='180' selected=dias===180) 180 días
+            option(value='365' selected=dias===365) 365 días
 
-    //- Resumen general
-    .detail-grid(style="margin-bottom:30px")
+    .metricas-estado(role='status' aria-live='polite')
+      span#metricasEstado Actualización automática cada 15 segundos
+      span#metricasActualizado
+
+    .detail-grid.metricas-resumen
       .detail-card
         h3 Tomadas
-        p(style="font-size:2rem;font-weight:700;color:var(--primary)")= totales.tomadas
+        p.metricas-numero#totalTomadas= totales.tomadas
       .detail-card
-        h3 Terminadas
-        p(style="font-size:2rem;font-weight:700;color:var(--warning)")= totales.terminadas
+        h3 Enviadas a validación
+        p.metricas-numero#totalTerminadas= totales.terminadas
       .detail-card
         h3 Validadas
-        p(style="font-size:2rem;font-weight:700;color:var(--success)")= totales.validadas
+        p.metricas-numero#totalValidadas= totales.validadas
       .detail-card
-        h3 Liberadas
-        p(style="font-size:2rem;font-weight:700;color:var(--danger)")= totales.liberadas
+        h3 Liberaciones voluntarias
+        p.metricas-numero#totalLiberadas= totales.liberadas
+
+    .metricas-nota
+      strong Criterio de atribución:
+      |  las acciones se asignan al colaborador cuando existe una asignación compatible y única en el momento del evento. Los casos sin evidencia suficiente o con más de una asignación posible se muestran como ambiguos y no se adjudican a nadie.
+
+    .detail-grid.metricas-ambiguas
+      .detail-card
+        h3 Envíos ambiguos
+        p.metricas-numero#ambiguasTerminadas= ambiguas.terminadas
+      .detail-card
+        h3 Validaciones ambiguas
+        p.metricas-numero#ambiguasValidadas= ambiguas.validadas
+      .detail-card
+        h3 Liberaciones ambiguas
+        p.metricas-numero#ambiguasLiberadas= ambiguas.liberadas
 
     if metricas && metricas.length
       .tickets-table-wrapper
-        table.tickets-table
+        table.tickets-table#tablaMetricas
           thead
             tr
               th Colaborador
               th Tomadas
-              th Terminadas
+              th Enviadas a validación
               th Validadas
               th Liberadas
-              th Tiempo promedio (hrs)
-              th Efectividad
-          tbody
+          tbody#cuerpoMetricas
             each m in metricas
-              - const efectividad = m.tomadas > 0 ? Math.round((m.validadas / m.tomadas) * 100) : 0
               tr
                 td
                   strong= m.full_name || m.email || 'Sin nombre'
-                  br
-                  small.text-muted= m.email
+                  if m.email
+                    br
+                    small.text-muted= m.email
                 td= m.tomadas
                 td= m.terminadas
                 td
-                  span(class="badge badge-estado-resuelto")= m.validadas
+                  span.badge.badge-estado-resuelto= m.validadas
                 td= m.liberadas
-                td= m.tiempo_promedio_horas > 0 ? m.tiempo_promedio_horas + ' h' : '—'
-                td
-                  span(class="badge " + (efectividad >= 80 ? "badge-estado-resuelto" : efectividad >= 50 ? "badge-estado-en_proceso" : "badge-alta"))
-                    = efectividad + '%'
     else
-      .empty-state
-        h3 Sin datos aún
-        p Cuando el equipo empiece a tomar y validar actividades aparecerán aquí las métricas.
+      .empty-state#metricasVacio
+        h3 Sin eventos atribuibles en este periodo
+        p Cuando existan acciones registradas y atribuibles aparecerán aquí.
+
+  style.
+    .metricas-estado{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:12px 0 18px;color:#64748b;font-size:.88rem}
+    .metricas-resumen{margin-bottom:18px}
+    .metricas-numero{font-size:2rem;font-weight:750;margin:8px 0 0;color:var(--primary)}
+    .metricas-nota{padding:14px 16px;border:1px solid #dbe3ef;border-radius:10px;background:#f8fafc;color:#475569;line-height:1.55;margin:18px 0}
+    .metricas-ambiguas{margin-bottom:22px}
+    .metricas-ambiguas .detail-card{background:#fafafa}
+    .metricas-ambiguas .metricas-numero{color:#a16207}
+
+  script.
+    (() => {
+      const root = document.querySelector('.metricas-page');
+      if (!root) return;
+      const endpoint = root.dataset.metricasUrl;
+      const dias = root.dataset.dias;
+      const estado = document.getElementById('metricasEstado');
+      const actualizado = document.getElementById('metricasActualizado');
+      let ejecutando = false;
+
+      const poner = (id, valor) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = String(valor ?? 0);
+      };
+
+      const actualizarTabla = (filas) => {
+        const cuerpo = document.getElementById('cuerpoMetricas');
+        const vacio = document.getElementById('metricasVacio');
+        const tabla = document.getElementById('tablaMetricas');
+        if (!filas || !filas.length) {
+          if (tabla) tabla.style.display = 'none';
+          if (vacio) vacio.style.display = '';
+          return;
+        }
+        if (vacio) vacio.style.display = 'none';
+        if (tabla) tabla.style.display = '';
+        if (!cuerpo) return;
+        cuerpo.replaceChildren();
+        filas.forEach((m) => {
+          const tr = document.createElement('tr');
+          const nombre = document.createElement('td');
+          const strong = document.createElement('strong');
+          strong.textContent = m.full_name || m.email || 'Sin nombre';
+          nombre.appendChild(strong);
+          if (m.email) {
+            const br = document.createElement('br');
+            const small = document.createElement('small');
+            small.className = 'text-muted';
+            small.textContent = m.email;
+            nombre.append(br, small);
+          }
+          tr.appendChild(nombre);
+          ['tomadas', 'terminadas', 'validadas', 'liberadas'].forEach((k) => {
+            const td = document.createElement('td');
+            td.textContent = String(m[k] ?? 0);
+            if (k === 'validadas') {
+              const badge = document.createElement('span');
+              badge.className = 'badge badge-estado-resuelto';
+              badge.textContent = td.textContent;
+              td.textContent = '';
+              td.appendChild(badge);
+            }
+            tr.appendChild(td);
+          });
+          cuerpo.appendChild(tr);
+        });
+      };
+
+      const refrescar = async () => {
+        if (ejecutando || document.hidden) return;
+        ejecutando = true;
+        try {
+          const url = new URL(endpoint, window.location.origin);
+          url.searchParams.set('dias', dias);
+          const respuesta = await fetch(url.toString(), {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { 'Accept': 'application/json' }
+          });
+          if (!respuesta.ok) throw new Error('HTTP ' + respuesta.status);
+          const datos = await respuesta.json();
+          if (!datos.ok) throw new Error(datos.error || 'Respuesta no válida');
+          poner('totalTomadas', datos.totales.tomadas);
+          poner('totalTerminadas', datos.totales.terminadas);
+          poner('totalValidadas', datos.totales.validadas);
+          poner('totalLiberadas', datos.totales.liberadas);
+          poner('ambiguasTerminadas', datos.ambiguas.terminadas);
+          poner('ambiguasValidadas', datos.ambiguas.validadas);
+          poner('ambiguasLiberadas', datos.ambiguas.liberadas);
+          actualizarTabla(datos.metricas);
+          actualizado.textContent = 'Actualizado: ' + new Date(datos.actualizadoEn).toLocaleTimeString('es-MX');
+          estado.textContent = 'Actualización automática activa';
+        } catch (error) {
+          console.error('No se pudieron actualizar las métricas:', error);
+          estado.textContent = 'No se pudo actualizar. Se reintentará automáticamente.';
+        } finally {
+          ejecutando = false;
+        }
+      };
+
+      window.setInterval(refrescar, 15000);
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) refrescar();
+      });
+    })();
