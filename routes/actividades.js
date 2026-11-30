@@ -93,9 +93,38 @@ function escaparHtml(value) {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
+// ========================================
+// LIMPIAR ENVOLTURA TÉCNICA DE BODESA
+// Conserva el cuerpo original del correo.
+// ========================================
+
+function limpiarEnvolturaBodesa(contenido) {
+  let resultado = String(contenido || '');
+
+  // Eliminar los datos técnicos del remitente.
+  resultado = resultado.replace(
+    /---\s*DATOS\s+ORIGINALES\s+BODESA\s*---[\s\S]*?---\s*FIN\s+DATOS\s+ORIGINALES\s*---/gi,
+    ''
+  );
+
+  // Eliminar únicamente los delimitadores del cuerpo HTML.
+  // El contenido que se encuentra entre ellos se conserva.
+  resultado = resultado.replace(
+    /---\s*CUERPO\s+HTML\s+ORIGINAL\s*---/gi,
+    ''
+  );
+
+  resultado = resultado.replace(
+    /---\s*FIN\s+CUERPO\s+HTML\s+ORIGINAL\s*---/gi,
+    ''
+  );
+
+  return resultado.trim();
+}
 
 function extraerContenidoHtml(html) {
-  let documento = String(html || '');
+  // Primero retirar la envoltura técnica de Bodesa.
+  let documento = limpiarEnvolturaBodesa(html);
 
   // Recuperar los estilos que puedan encontrarse en el HEAD.
   const estilos = [
@@ -110,6 +139,9 @@ function extraerContenidoHtml(html) {
   let contenido = coincidenciaBody
     ? coincidenciaBody[1]
     : documento;
+
+  // Volver a limpiar por si los delimitadores estaban dentro del BODY.
+  contenido = limpiarEnvolturaBodesa(contenido);
 
   // Retirar contenido activo y elementos que no necesitamos.
   contenido = contenido
@@ -134,8 +166,6 @@ function extraerContenidoHtml(html) {
     ''
   );
 
-  // Los estilos recuperados se conservan para mantener
-  // el formato original del correo.
   return estilos + '\n' + contenido;
 }
 
@@ -1171,17 +1201,21 @@ router.get('/:id/correo-original', async (req, res) => {
         activity.body_html
       );
     } else if (
-      typeof activity.body_plain === 'string' &&
-      activity.body_plain.trim()
-    ) {
-      contenido = `
-        <pre style="
-          white-space:pre-wrap;
-          overflow-wrap:anywhere;
-          font-family:Arial,Helvetica,sans-serif;
-          font-size:14px;
-        ">${escaparHtml(activity.body_plain)}</pre>
-      `;
+  typeof activity.body_plain === 'string' &&
+  activity.body_plain.trim()
+) {
+  const textoOriginal = limpiarEnvolturaBodesa(
+    activity.body_plain
+  );
+
+  contenido = `
+    <pre style="
+      white-space:pre-wrap;
+      overflow-wrap:anywhere;
+      font-family:Arial,Helvetica,sans-serif;
+      font-size:14px;
+    ">${escaparHtml(textoOriginal)}</pre>
+  `;
     } else {
       contenido = `
         <p>No hay contenido original disponible.</p>
