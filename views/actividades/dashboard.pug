@@ -114,6 +114,7 @@ block content
                 .category-chart-card#categoryChart(
                     data-categorias=JSON.stringify(resumenActividades.categorias)
                     data-total=resumenActividades.totalActividades
+                    data-selected=(categoriaFiltro || '')
                 )
                     .category-chart-layout
                         .category-chart-visual
@@ -122,8 +123,8 @@ block content
                             #leyendaCategorias.category-chart-legend
                         .category-chart-detail#detalleCategoria(aria-live='polite')
                             h3#detalleCategoriaTitulo Selecciona una categoría
-                            p#detalleCategoriaTexto Haz clic en una sección de la gráfica para ver cuántas actividades y modelos contiene.
-                            a#detalleCategoriaLink.btn.btn-secondary(href=dashboardUrl) Ver actividades
+                            p#detalleCategoriaTexto Haz clic en una porción para cargar únicamente las actividades de esa categoría.
+                            a#detalleCategoriaLink.btn.btn-secondary(href='#desgloseCategoria' hidden) Ir al desglose
 
                 //- RESUMEN DE ETIQUETAS
                 h2(style='margin:25px 0 15px;')
@@ -248,10 +249,10 @@ block content
                 ) Limpiar filtros
 
         //- TABLA DE ACTIVIDADES
-        if activities && activities.length
+        if (categoriaFiltro || etiquetaFiltro || periodoFiltro === 'hoy') && activities && activities.length
             +paginacion
 
-            .tickets-table-wrapper
+            .tickets-table-wrapper#desgloseCategoria
                 table.tickets-table
                     thead
                         tr
@@ -397,7 +398,7 @@ block content
 
             +paginacion
 
-        else
+        else if categoriaFiltro || etiquetaFiltro || periodoFiltro === 'hoy'
             .empty-state
                 h3 No hay actividades
 
@@ -419,6 +420,10 @@ block content
 
                 else
                     p Las capturas aparecerán aquí cuando se registren.
+        else
+            .empty-state(style='margin-top:18px;')
+                h3 Selecciona una categoría
+                p El desglose de actividades aparecerá aquí cuando selecciones una porción de la gráfica.
 
 
     style.
@@ -447,6 +452,7 @@ block content
         try { categorias = JSON.parse(root.dataset.categorias || '[]'); }
         catch (e) { console.error('No se pudo leer el resumen por categoría', e); return; }
         const total = Number(root.dataset.total || 0);
+        const categoriaSeleccionada = root.dataset.selected || '';
         const colores = ['#2563eb','#0f766e','#7c3aed','#d97706','#db2777','#0891b2','#65a30d','#64748b'];
         const ns = 'http://www.w3.org/2000/svg';
         const crear = (tag, attrs = {}) => {
@@ -474,9 +480,23 @@ block content
             n.textContent = cantidad.toLocaleString('es-MX') + ' actividades';
             const m = document.createElement('p'); m.textContent = modelos.toLocaleString('es-MX') + ' modelos · ' + porcentaje + '% del total';
             detalleTexto.append(n,m);
-            detalleLink.href = window.location.pathname + '?category=' + encodeURIComponent(categoria.key);
+            detalleLink.hidden = false;
             segmentos.forEach(x => x.el.classList.toggle('is-selected', x.key === categoria.key));
             Array.from(leyenda.querySelectorAll('button')).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.key === categoria.key)));
+        };
+        const navegarAlDesglose = (categoria) => {
+            if (!categoria) return;
+            const params = new URLSearchParams(window.location.search);
+            const seleccionActual = params.get('category') || '';
+            if (seleccionActual === categoria.key) {
+            params.delete('category');
+            params.delete('page');
+            } else {
+            params.set('category', categoria.key);
+            params.delete('page');
+            }
+            const query = params.toString();
+            window.location.href = window.location.pathname + (query ? '?' + query : '') + (params.get('category') ? '#desgloseCategoria' : '');
         };
         visibles.forEach((c, index) => {
             const fraccion = Number(c.actividades)/total;
@@ -491,13 +511,13 @@ block content
             }
             const title = crear('title'); title.textContent = `${c.label}: ${Number(c.actividades).toLocaleString('es-MX')} actividades`;
             path.appendChild(title);
-            path.addEventListener('click',()=>mostrarDetalle(c));
-            path.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();mostrarDetalle(c);}});
+            path.addEventListener('click',()=>navegarAlDesglose(c));
+            path.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();navegarAlDesglose(c);}});
             svg.appendChild(path); segmentos.push({key:c.key,el:path});
             const btn=document.createElement('button'); btn.type='button'; btn.dataset.key=c.key; btn.setAttribute('aria-pressed','false');
             const dot=document.createElement('span'); dot.className='category-chart-dot'; dot.style.backgroundColor=colores[index%colores.length];
             const label=document.createElement('span'); label.textContent=c.label;
-            btn.append(dot,label); btn.addEventListener('click',()=>mostrarDetalle(c)); leyenda.appendChild(btn);
+            btn.append(dot,label); btn.addEventListener('click',()=>navegarAlDesglose(c)); leyenda.appendChild(btn);
             angulo=siguiente;
         });
         if (!visibles.length) {
@@ -507,6 +527,11 @@ block content
             const hueco=crear('circle',{cx:centro,cy:centro,r:72,fill:'#fff'}); svg.appendChild(hueco);
             const numero=crear('text',{x:centro,y:centro-5,'text-anchor':'middle','font-size':27,'font-weight':700,fill:'#0f172a'}); numero.textContent=total.toLocaleString('es-MX'); svg.appendChild(numero);
             const etiqueta=crear('text',{x:centro,y:centro+19,'text-anchor':'middle','font-size':11,fill:'#64748b'}); etiqueta.textContent='actividades'; svg.appendChild(etiqueta);
-            mostrarDetalle(visibles[0]);
+            const seleccionada = visibles.find(c => c.key === categoriaSeleccionada);
+            if (seleccionada) mostrarDetalle(seleccionada);
+            else {
+            detalleLink.hidden = true;
+            segmentos.forEach(x => x.el.classList.remove('is-selected'));
+            }
         }
         })();
