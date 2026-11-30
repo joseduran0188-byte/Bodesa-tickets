@@ -1,7 +1,7 @@
 extends ../layout
 
 block content
-  .container.metricas-page(data-metricas-url=dashboardUrl + '/metricas/datos' data-dias=dias)
+  .container.metricas-page(data-metricas-url=dashboardUrl + '/metricas/datos' data-dias=dias data-tendencia=JSON.stringify(tendencia || []))
     .page-header
       div
         h1 Métricas de productividad
@@ -35,6 +35,15 @@ block content
       .detail-card
         h3 Liberaciones voluntarias
         p.metricas-numero#totalLiberadas= totales.liberadas
+
+    .metricas-grafica-card
+      .metricas-grafica-cabecera
+        div
+          h2 Evolución de actividades
+          p Movimientos registrados por día en el historial
+        span.metricas-grafica-ayuda Las líneas muestran acciones, no personas.
+      svg#graficaTendencia(viewBox='0 0 900 320' role='img' aria-label='Gráfica de líneas de actividades por día')
+      .metricas-grafica-leyenda#leyendaTendencia
 
     .metricas-nota
       strong Criterio de atribución:
@@ -88,6 +97,15 @@ block content
     .metricas-ambiguas .detail-card{background:#fafafa}
     .metricas-ambiguas .metricas-numero{color:#a16207}
 
+    .metricas-grafica-card{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:18px;margin:22px 0}
+    .metricas-grafica-cabecera{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap;margin-bottom:10px}
+    .metricas-grafica-cabecera h2{font-size:18px;margin:0 0 5px}
+    .metricas-grafica-cabecera p,.metricas-grafica-ayuda{font-size:13px;color:#64748b;margin:0}
+    #graficaTendencia{display:block;width:100%;height:auto;min-height:220px;overflow:visible}
+    .metricas-grafica-leyenda{display:flex;flex-wrap:wrap;gap:10px 20px;justify-content:center;margin-top:8px}
+    .metricas-linea-leyenda{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:#475569}
+    .metricas-linea-muestra{display:inline-block;width:22px;height:3px;border-radius:3px}
+
   script.
     (() => {
       const root = document.querySelector('.metricas-page');
@@ -97,6 +115,70 @@ block content
       const estado = document.getElementById('metricasEstado');
       const actualizado = document.getElementById('metricasActualizado');
       let ejecutando = false;
+      const grafica = document.getElementById('graficaTendencia');
+      const leyendaGrafica = document.getElementById('leyendaTendencia');
+      const seriesGrafica = [
+        { key: 'tomadas', label: 'Tomadas', color: '#2563eb' },
+        { key: 'terminadas', label: 'Enviadas a validación', color: '#0f766e' },
+        { key: 'validadas', label: 'Validadas', color: '#7c3aed' },
+        { key: 'liberadas', label: 'Liberadas', color: '#d97706' }
+      ];
+
+      const dibujarTendencia = (puntos) => {
+        if (!grafica || !leyendaGrafica) return;
+        const datos = Array.isArray(puntos) ? puntos : [];
+        const ns = 'http://www.w3.org/2000/svg';
+        const crearSvg = (tag, attrs = {}) => {
+          const el = document.createElementNS(ns, tag);
+          Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, String(v)));
+          return el;
+        };
+        grafica.replaceChildren();
+        leyendaGrafica.replaceChildren();
+        const W = 900, H = 320, left = 54, right = 18, top = 18, bottom = 48;
+        const plotW = W-left-right, plotH = H-top-bottom;
+        const maximo = Math.max(1, ...datos.flatMap(p => seriesGrafica.map(s => Number(p[s.key]) || 0)));
+        const escala = Math.ceil(maximo / 4) || 1;
+        const techo = escala * 4;
+        for (let i=0;i<=4;i++) {
+          const y = top + plotH - (i/4)*plotH;
+          grafica.appendChild(crearSvg('line',{x1:left,y1:y,x2:W-right,y2:y,stroke:'#e2e8f0','stroke-width':1}));
+          const t=crearSvg('text',{x:left-10,y:y+4,'text-anchor':'end','font-size':11,fill:'#64748b'});
+          t.textContent=String(Math.round(techo*i/4)); grafica.appendChild(t);
+        }
+        if (!datos.length) {
+          const t=crearSvg('text',{x:W/2,y:H/2,'text-anchor':'middle','font-size':14,fill:'#64748b'});
+          t.textContent='Sin movimientos en el periodo'; grafica.appendChild(t); return;
+        }
+        const xAt = i => left + (datos.length===1 ? plotW/2 : i/(datos.length-1)*plotW);
+        seriesGrafica.forEach(serie => {
+          const coords = datos.map((p,i)=>`${xAt(i)},${top+plotH-(Math.max(0,Number(p[serie.key])||0)/techo)*plotH}`).join(' ');
+          const linea=crearSvg('polyline',{points:coords,fill:'none',stroke:serie.color,'stroke-width':3,'stroke-linecap':'round','stroke-linejoin':'round'});
+          const title=crearSvg('title');
+          title.textContent=serie.label+' · '+datos.map(p=>`${p.fecha}: ${Number(p[serie.key])||0}`).join(' | ');
+          linea.appendChild(title); grafica.appendChild(linea);
+          if (datos.length <= 31) datos.forEach((p,i)=>{
+            const valor=Number(p[serie.key])||0;
+            const cy=top+plotH-(valor/techo)*plotH;
+            const c=crearSvg('circle',{cx:xAt(i),cy,r:3.5,fill:serie.color,stroke:'#fff','stroke-width':1.5});
+            const ct=crearSvg('title'); ct.textContent=`${p.fecha} · ${serie.label}: ${valor}`; c.appendChild(ct); grafica.appendChild(c);
+          });
+          const item=document.createElement('span'); item.className='metricas-linea-leyenda';
+          const muestra=document.createElement('span'); muestra.className='metricas-linea-muestra'; muestra.style.backgroundColor=serie.color;
+          const texto=document.createElement('span'); texto.textContent=serie.label;
+          item.append(muestra,texto); leyendaGrafica.appendChild(item);
+        });
+        const saltos=Math.max(1,Math.ceil(datos.length/7));
+        datos.forEach((p,i)=>{
+          if(i%saltos!==0 && i!==datos.length-1)return;
+          const fecha=new Date(p.fecha+'T12:00:00');
+          const etiqueta=fecha.toLocaleDateString('es-MX',{day:'2-digit',month:'short'});
+          const t=crearSvg('text',{x:xAt(i),y:H-17,'text-anchor':'middle','font-size':11,fill:'#64748b'});
+          t.textContent=etiqueta; grafica.appendChild(t);
+        });
+      };
+      try { dibujarTendencia(JSON.parse(root.dataset.tendencia || '[]')); }
+      catch (e) { console.error('No se pudo dibujar la tendencia inicial',e); }
 
       const poner = (id, valor) => {
         const el = document.getElementById(id);
@@ -168,6 +250,7 @@ block content
           poner('ambiguasValidadas', datos.ambiguas.validadas);
           poner('ambiguasLiberadas', datos.ambiguas.liberadas);
           actualizarTabla(datos.metricas);
+          dibujarTendencia(datos.tendencia);
           actualizado.textContent = 'Actualizado: ' + new Date(datos.actualizadoEn).toLocaleTimeString('es-MX');
           estado.textContent = 'Actualización automática activa';
         } catch (error) {

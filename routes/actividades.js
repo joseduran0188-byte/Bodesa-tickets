@@ -767,11 +767,11 @@ router.get('/', async (req, res) => {
       error
     } = await consulta
       .order('received_at', {
-        ascending: true,
+        ascending: false,
         nullsFirst: false
       })
       .order('created_at', {
-        ascending: true
+        ascending: false
       })
       .range(desde, hasta);
 
@@ -980,6 +980,20 @@ async function construirMetricasEventos(supabase, dias) {
 
   const colaboradores = new Map();
   const ambiguas = { terminadas: 0, validadas: 0, liberadas: 0 };
+  const tendenciaPorFecha = new Map();
+  const claveFechaMexico = (valor) => new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Mexico_City',
+    year: 'numeric', month: '2-digit', day: '2-digit'
+  }).format(new Date(valor));
+  const registrarTendencia = (evento, campo) => {
+    const fecha = claveFechaMexico(evento.created_at);
+    if (!tendenciaPorFecha.has(fecha)) {
+      tendenciaPorFecha.set(fecha, {
+        fecha, tomadas: 0, terminadas: 0, validadas: 0, liberadas: 0
+      });
+    }
+    tendenciaPorFecha.get(fecha)[campo] += 1;
+  };
   const obtenerColaborador = (id, nombreFallback) => {
     const clave = id || `sin-id:${nombreFallback || 'desconocido'}`;
     if (!colaboradores.has(clave)) {
@@ -1008,6 +1022,7 @@ async function construirMetricasEventos(supabase, dias) {
       ? evento.metadata : {};
 
     if (accionesTomar.has(accion)) {
+      registrarTendencia(evento, 'tomadas');
       const a = (asignacionesPorActividad.get(evento.activity_id) || [])
         .filter(x => x.collaborator_id === evento.actor_id &&
           Math.abs(new Date(x.taken_at).getTime() - new Date(evento.created_at).getTime()) < 5 * 60 * 1000)
@@ -1026,6 +1041,7 @@ async function construirMetricasEventos(supabase, dias) {
     if (accion === 'validar') campo = 'validadas';
     if (accion === 'liberar') campo = 'liberadas';
     if (!campo) continue;
+    registrarTendencia(evento, campo);
 
     let idResponsable = null;
     if (campo === 'validadas') {
@@ -1072,7 +1088,22 @@ async function construirMetricasEventos(supabase, dias) {
     return acc;
   }, { tomadas: 0, terminadas: 0, validadas: 0, liberadas: 0 });
 
-  return { metricas, totales, ambiguas, actualizadoEn: hasta };
+  // La gráfica incluye también los días sin movimientos para que la línea
+  // no conecte fechas separadas como si fueran consecutivas.
+  const tendencia = [];
+  const cursor = new Date();
+  cursor.setUTCHours(12, 0, 0, 0);
+  cursor.setUTCDate(cursor.getUTCDate() - dias + 1);
+  for (let i = 0; i < dias; i += 1) {
+    const fecha = claveFechaMexico(cursor);
+    const punto = tendenciaPorFecha.get(fecha) || {
+      fecha, tomadas: 0, terminadas: 0, validadas: 0, liberadas: 0
+    };
+    tendencia.push(punto);
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+
+  return { metricas, totales, ambiguas, tendencia, actualizadoEn: hasta };
 }
 
 async function responderMetricas(req, res, json = false) {
@@ -1123,8 +1154,7 @@ router.get('/mi-trabajo', async (req, res) => {
         'devuelta'
       ])
       .order('started_at', {
-        ascending: true,
-        nullsFirst: false
+        ascending: false
       });
 
     if (error) {
@@ -1245,9 +1275,10 @@ router.get('/tablero', async (req, res) => {
           return prioridadB - prioridadA;
         }
 
-        const fechaA = new Date(a.received_at || a.created_at || 0).getTime();
-        const fechaB = new Date(b.received_at || b.created_at || 0).getTime();
-        return fechaA - fechaB;
+        return (
+          new Date(b.created_at).getTime() -
+          new Date(a.created_at).getTime()
+        );
       });
     });
 
