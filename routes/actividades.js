@@ -705,7 +705,97 @@ function aplicarFiltroCategoria(consulta, categoriaFiltro) {
 // PAGINACIÓN: 10 REGISTROS POR PÁGINA
 // ========================================
 
+// ========================================
+// PANEL OPERATIVO: SOLO ACTIVIDADES SIN FINALIZAR
+// El histórico se consulta en /historial.
+// ========================================
 router.get('/', async (req, res) => {
+  try {
+    const REGISTROS_POR_PAGINA = 15;
+    const { categoriaFiltro, etiquetaFiltro, periodoFiltro } = obtenerFiltros(req);
+    const pageParam = String(req.query.page || '1');
+    const paginaSolicitada = /^\d+$/.test(pageParam) ? Number(pageParam) : 1;
+    const paginaInicial = Math.max(1, paginaSolicitada);
+    const desde = (paginaInicial - 1) * REGISTROS_POR_PAGINA;
+    const hasta = desde + REGISTROS_POR_PAGINA - 1;
+
+    // Conteos ligeros: no descargan el histórico completo.
+    const contar = (configurar) => {
+      let q = req.supabase.from('activities').select('id', { count: 'exact', head: true });
+      q = configurar(q);
+      return q;
+    };
+    const totalQuery = contar(q => q.in('status', ESTADOS_OPERATIVOS));
+    const asignadasQuery = contar(q => q.in('status', ESTADOS_OPERATIVOS).not('current_responsible_id', 'is', null));
+    const libresQuery = contar(q => q.in('status', ESTADOS_OPERATIVOS).is('current_responsible_id', null));
+    const [totalResp, asignadasResp, libresResp] = await Promise.all([totalQuery, asignadasQuery, libresQuery]);
+    for (const r of [totalResp, asignadasResp, libresResp]) {
+      if (r.error) throw r.error;
+    }
+    const resumenOperativo = {
+      totalSinFinalizar: totalResp.count || 0,
+      pendientesAsignados: asignadasResp.count || 0,
+      pendientesLibres: libresResp.count || 0
+    };
+
+    let consulta = req.supabase
+      .from('activities')
+      .select(`*, current_responsible:profiles!activities_current_responsible_id_fkey(full_name,email)`, { count: 'exact' })
+      .in('status', ESTADOS_OPERATIVOS);
+    consulta = aplicarFiltroCategoria(consulta, categoriaFiltro);
+    if (etiquetaFiltro) {
+      consulta = consulta.filter('operational_tags', 'cs', JSON.stringify([etiquetaFiltro]));
+    }
+    const rangoHoy = periodoFiltro === 'hoy' ? obtenerRangoHoyMexico() : null;
+    if (rangoHoy) consulta = consulta.gte('received_at', rangoHoy.inicio).lt('received_at', rangoHoy.fin);
+
+    const { data: activities, count, error } = await consulta
+      .order('received_at', { ascending: true, nullsFirst: true })
+      .order('created_at', { ascending: true })
+      .range(desde, hasta);
+    if (error) throw error;
+
+    const totalActividades = count || 0;
+    const totalPaginas = Math.max(1, Math.ceil(totalActividades / REGISTROS_POR_PAGINA));
+    if (paginaInicial > totalPaginas && totalActividades > 0) {
+      return res.redirect(302, paginationUrl(req, totalPaginas));
+    }
+    const paginaActual = Math.min(paginaInicial, totalPaginas);
+    const inicioVentana = Math.max(1, Math.min(paginaActual - 2, totalPaginas - 4));
+    const paginas = Array.from({ length: Math.min(5, totalPaginas) }, (_, i) => inicioVentana + i);
+    const registrosActuales = activities || [];
+
+    return res.render('actividades/dashboard', renderData(req, {
+      title: 'Panel operativo | Capturas',
+      activities: registrosActuales,
+      resumenOperativo,
+      paginaActual,
+      totalPaginas,
+      totalActividades,
+      registrosPorPagina: REGISTROS_POR_PAGINA,
+      desdeRegistro: totalActividades ? desde + 1 : 0,
+      hastaRegistro: Math.min(desde + registrosActuales.length, totalActividades),
+      paginas,
+      tienePaginaAnterior: paginaActual > 1,
+      tienePaginaSiguiente: paginaActual < totalPaginas,
+      paginaAnterior: paginaActual - 1,
+      paginaSiguiente: paginaActual + 1,
+      categoriaFiltro,
+      etiquetaFiltro,
+      periodoFiltro,
+      fechaFiltroHoy: rangoHoy?.fechaMexico || null,
+      urlHoy: construirUrlPeriodo(req, 'hoy'),
+      urlTodas: construirUrlPeriodo(req, 'todas'),
+      categoriasFiltro: CATEGORIAS_RESUMEN,
+      etiquetasFiltro: ETIQUETAS_RESUMEN
+    }));
+  } catch (err) {
+    console.error('ERROR PANEL OPERATIVO:', err);
+    return res.status(500).send('No se pudo cargar el panel operativo');
+  }
+});
+
+router.get('/historial', async (req, res) => {
   try {
     const REGISTROS_POR_PAGINA = 10;
 
@@ -794,10 +884,9 @@ router.get('/', async (req, res) => {
       paginaInicial > totalPaginas &&
       totalActividades > 0
     ) {
-      return res.redirect(
-        302,
-        paginationUrl(req, totalPaginas)
-      );
+      const params = new URLSearchParams(req.query);
+      params.set('page', String(totalPaginas));
+      return res.redirect(302, `${baseUrl(req)}/historial?${params.toString()}`);
     }
 
     const paginaActual = Math.min(
@@ -878,9 +967,9 @@ router.get('/', async (req, res) => {
     console.log('============================================');
 
     return res.render(
-      'actividades/dashboard',
+      'actividades/historial',
       renderData(req, {
-        title: 'Capturas / Actividades',
+        title: 'Historial de actividades',
         activities: registrosActuales,
         resumenActividades,
         paginaActual,
@@ -898,8 +987,13 @@ router.get('/', async (req, res) => {
         etiquetaFiltro,
         periodoFiltro,
         fechaFiltroHoy: rangoHoy?.fechaMexico || null,
-        urlHoy: construirUrlPeriodo(req, 'hoy'),
-        urlTodas: construirUrlPeriodo(req, 'todas'),
+        urlHoy: construirUrlPeriodo(req, 'hoy').replace(baseUrl(req), `${baseUrl(req)}/historial`),
+        urlTodas: construirUrlPeriodo(req, 'todas').replace(baseUrl(req), `${baseUrl(req)}/historial`),
+        paginationUrl: (page) => {
+          const params = new URLSearchParams(req.query);
+          params.set('page', String(page));
+          return `${baseUrl(req)}/historial?${params.toString()}`;
+        },
         categoriasFiltro: CATEGORIAS_RESUMEN,
         etiquetasFiltro: ETIQUETAS_RESUMEN
       })

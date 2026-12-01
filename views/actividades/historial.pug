@@ -1,0 +1,538 @@
+extends ../layout
+
+mixin paginacion
+    if totalActividades > 0
+        .pagination-container(style='display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin:20px 0; padding:15px; border:1px solid #ddd; border-radius:8px;')
+            .pagination-info(style='font-size:14px;')
+                | Mostrando 
+                strong= desdeRegistro
+                |  a 
+                strong= hastaRegistro
+                |  de 
+                strong= totalActividades
+                |  actividades
+
+            if totalPaginas > 1
+                .pagination-controls(style='display:flex; flex-wrap:wrap; align-items:center; gap:6px;')
+                    if tienePaginaAnterior
+                        a.action-btn.action-view(
+                            href=paginationUrl(1)
+                            style='text-decoration:none;'
+                        ) « Primera
+
+                        a.action-btn.action-view(
+                            href=paginationUrl(paginaAnterior)
+                            style='text-decoration:none;'
+                        ) ‹ Anterior
+                    else
+                        span.action-btn(style='opacity:.45;') « Primera
+                        span.action-btn(style='opacity:.45;') ‹ Anterior
+
+                    each numeroPagina in paginas
+                        if numeroPagina === paginaActual
+                            span.action-btn(
+                                style='background:#2563eb; color:white; font-weight:bold;'
+                            )= numeroPagina
+                        else
+                            a.action-btn.action-view(
+                                href=paginationUrl(numeroPagina)
+                                style='text-decoration:none;'
+                            )= numeroPagina
+
+                    if tienePaginaSiguiente
+                        a.action-btn.action-view(
+                            href=paginationUrl(paginaSiguiente)
+                            style='text-decoration:none;'
+                        ) Siguiente ›
+
+                        a.action-btn.action-view(
+                            href=paginationUrl(totalPaginas)
+                            style='text-decoration:none;'
+                        ) Última »
+                    else
+                        span.action-btn(style='opacity:.45;') Siguiente ›
+                        span.action-btn(style='opacity:.45;') Última »
+
+block content
+    .container
+        .page-header
+            div
+                h1 Historial de actividades
+                p Consulta el registro histórico completo, incluyendo actividades finalizadas y canceladas.
+            .activity-page-nav(style='display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 20px;')
+                a.btn.btn-secondary(href=dashboardUrl + '/tablero') Tablero
+                a.btn.btn-secondary(href=dashboardUrl + '/mi-trabajo') Mi trabajo
+                a.btn.btn-secondary(href=dashboardUrl + '/metricas') Métricas
+                a.btn.btn-secondary(href=dashboardUrl) Panel de pendientes
+
+        //- RESUMEN GENERAL
+        if resumenActividades
+            .activity-summary(style='margin:25px 0;')
+                h2(style='margin-bottom:15px;') Resumen general
+
+                .summary-cards(
+                    style='display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin-bottom:25px;'
+                )
+                    .summary-card(
+                        style='background:white; border:1px solid #ddd; border-radius:10px; padding:18px;'
+                    )
+                        p(style='margin:0; color:#666; font-size:13px;')
+                            | Total de actividades
+
+                        h2(style='margin:8px 0 0; font-size:28px;')
+                            = resumenActividades.totalActividades.toLocaleString('es-MX')
+
+                    .summary-card(
+                        style='background:white; border:1px solid #ddd; border-radius:10px; padding:18px;'
+                    )
+                        p(style='margin:0; color:#666; font-size:13px;')
+                            | Total de modelos
+
+                        h2(style='margin:8px 0 0; font-size:28px;')
+                            = resumenActividades.totalModelos.toLocaleString('es-MX')
+
+                //- RESUMEN POR ESTADO
+                h2(style='margin:25px 0 15px;')
+                    | Actividades por estado
+
+                .status-summary(
+                    style='display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px;'
+                )
+                    each estado in resumenActividades.estados
+                        .summary-card(
+                            style='background:white; border:1px solid #ddd; border-radius:10px; padding:18px;'
+                        )
+                            p(style='margin:0; color:#666; font-size:13px;')
+                                = estado.label
+
+                            h2(style='margin:8px 0 0; font-size:26px;')
+                                = estado.total.toLocaleString('es-MX')
+
+                //- RESUMEN POR CATEGORÍA
+                h2(style='margin:25px 0 15px;')
+                    | Actividades por categoría
+
+                .category-chart-card#categoryChart(
+                    data-categorias=JSON.stringify(resumenActividades.categorias)
+                    data-total=resumenActividades.totalActividades
+                    data-selected=(categoriaFiltro || '')
+                )
+                    .category-chart-layout
+                        .category-chart-visual
+                            p.category-chart-help Selecciona una porción para consultar su desglose.
+                            svg#graficaCategorias(viewBox='0 0 320 320' role='img' aria-label='Distribución de actividades por categoría')
+                            #leyendaCategorias.category-chart-legend
+                        .category-chart-detail#detalleCategoria(aria-live='polite')
+                            h3#detalleCategoriaTitulo Selecciona una categoría
+                            p#detalleCategoriaTexto Haz clic en una porción para cargar únicamente las actividades de esa categoría.
+                            a#detalleCategoriaLink.btn.btn-secondary(href='#desgloseCategoria' hidden) Ir al desglose
+
+                //- RESUMEN DE ETIQUETAS
+                h2(style='margin:25px 0 15px;')
+                    | Actividades por etiqueta operativa
+
+                .tag-summary(
+                    style='display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px;'
+                )
+                    each etiqueta in resumenActividades.etiquetas
+                        .summary-card(
+                            style='background:white; border:1px solid #ddd; border-radius:10px; padding:18px;'
+                        )
+                            p(style='margin:0; color:#666; font-size:13px;')
+                                = etiqueta.label
+
+                            h2(style='margin:8px 0 0; font-size:26px;')
+                                = etiqueta.actividades.toLocaleString('es-MX')
+
+                            p(style='margin:5px 0 0; color:#777; font-size:12px;')
+                                | actividades
+
+        //- FILTRO DE PERIODO
+        .period-filter(
+            style='background:white; border:1px solid #ddd; border-radius:10px; padding:18px; margin:25px 0;'
+        )
+            h2(style='margin-top:0; font-size:19px;')
+                | Consultar actividades
+
+            p(style='color:#666; margin-bottom:15px;')
+                | Selecciona si deseas consultar las actividades recibidas hoy o todo el historial.
+
+            .period-buttons(
+                style='display:flex; flex-wrap:wrap; gap:10px;'
+            )
+                a.action-btn(
+                    href=urlHoy || (dashboardUrl + '?periodo=hoy')
+                    style=[
+                        'text-decoration:none;',
+                        'padding:11px 18px;',
+                        periodoFiltro === 'hoy' ? 'background:#2563eb; color:white; border-color:#2563eb;' : ''
+                    ].join(' ')
+                )
+                    | Ver actividades de hoy
+
+                a.action-btn.action-view(
+                    href=urlTodas || dashboardUrl
+                    style=[
+                        'text-decoration:none;',
+                        'padding:11px 18px;',
+                        periodoFiltro !== 'hoy' ? 'background:#2563eb; color:white; border-color:#2563eb;' : ''
+                    ].join(' ')
+                )
+                    | Ver todas las actividades
+
+            if periodoFiltro === 'hoy'
+                p(
+                    style='margin:15px 0 0; padding:10px; background:#eff6ff; color:#1e40af; border-radius:6px;'
+                )
+                    strong Filtro activo:
+                    |  se muestran las actividades cuya fecha de recepción corresponde al día de hoy en horario de México.
+
+        //- FILTROS DE CATEGORÍA Y ETIQUETA
+        .activity-filters(
+            style='background:white; border:1px solid #ddd; border-radius:10px; padding:18px; margin:25px 0;'
+        )
+            h2(style='margin-top:0; font-size:19px;')
+                | Buscar actividades
+
+            form(
+                method='GET'
+                action=dashboardUrl + '/historial'
+                style='display:flex; flex-wrap:wrap; align-items:end; gap:12px;'
+            )
+                //- CONSERVAR EL PERIODO SELECCIONADO
+                if periodoFiltro === 'hoy'
+                    input(
+                        type='hidden'
+                        name='periodo'
+                        value='hoy'
+                    )
+
+                .filter-field(style='flex:1; min-width:220px;')
+                    label(for='category-filter')
+                        strong Categoría
+
+                    select#category-filter(
+                        name='category'
+                        style='width:100%; padding:10px; border:1px solid #ccc; border-radius:6px;'
+                    )
+                        option(value='') Todas las categorías
+
+                        each categoria in categoriasFiltro
+                            option(
+                                value=categoria.key
+                                selected=(categoriaFiltro === categoria.key)
+                            )= categoria.label
+
+                .filter-field(style='flex:1; min-width:180px;')
+                    label(for='tag-filter')
+                        strong Etiqueta operativa
+
+                    select#tag-filter(
+                        name='tag'
+                        style='width:100%; padding:10px; border:1px solid #ccc; border-radius:6px;'
+                    )
+                        option(value='') Todas las etiquetas
+
+                        each etiqueta in etiquetasFiltro
+                            option(
+                                value=etiqueta.key
+                                selected=(etiquetaFiltro === etiqueta.key)
+                            )= etiqueta.label
+
+                button.action-btn(
+                    type='submit'
+                    style='padding:10px 18px;'
+                ) Filtrar
+
+                a.action-btn.action-view(
+                    href=(periodoFiltro === 'hoy' ? (urlHoy || (dashboardUrl + '?periodo=hoy')) : dashboardUrl)
+                    style='text-decoration:none; padding:10px 18px;'
+                ) Limpiar filtros
+
+        //- TABLA DE ACTIVIDADES
+        if (categoriaFiltro || etiquetaFiltro || periodoFiltro === 'hoy') && activities && activities.length
+            +paginacion
+
+            .tickets-table-wrapper#desgloseCategoria
+                table.tickets-table
+                    thead
+                        tr
+                            th Título
+                            th Remitente
+                            th Recibida / antigüedad
+                            th Categoría
+                            th Etiquetas
+                            th Tipo
+                            th Cant.
+                            th Prioridad
+                            th Estado
+                            th Responsable
+                            th Acciones
+
+                    tbody
+                        each act in activities
+                            tr
+                                td.ticket-title= act.title
+
+                                td= act.requester_email || '—'
+
+                                - const fechaRecepcion = act.received_at || act.created_at
+                                - const diasAntiguedad = fechaRecepcion ? Math.max(0, Math.floor((Date.now() - new Date(fechaRecepcion).getTime()) / 86400000)) : null
+                                td
+                                    if fechaRecepcion
+                                        strong= new Date(fechaRecepcion).toLocaleString('es-MX', { timeZone: 'America/Mexico_City', dateStyle: 'short', timeStyle: 'short' })
+                                        br
+                                        small.text-muted= (act.received_at ? 'Antigüedad: ' : 'Antigüedad aproximada (fecha de registro): ') + diasAntiguedad + (diasAntiguedad === 1 ? ' día' : ' días')
+                                    else
+                                        span.text-muted Sin fecha
+
+                                td
+                                    span.badge
+                                        = categoriaLabel(act.catalog_category)
+
+                                td
+                                    if Array.isArray(act.operational_tags) && act.operational_tags.length
+                                        div(style='display:flex; flex-wrap:wrap; gap:4px;')
+                                            each tag in act.operational_tags
+                                                span(
+                                                    style='display:inline-block; padding:4px 8px; border-radius:12px; background:#e0e7ff; color:#3730a3; font-size:12px; font-weight:600;'
+                                                )= tag
+                                    else
+                                        | —
+
+                                td= act.activity_type || '—'
+
+                                td= act.quantity !== null && act.quantity !== undefined ? act.quantity : '—'
+
+                                td
+                                    span(class='badge badge-' + (act.priority === 'urgente' ? 'alta' : act.priority))
+                                        = act.priority || '—'
+
+                                td
+                                    span(class='badge badge-estado-' + act.status)
+                                        = act.status || '—'
+
+                                //- RESPONSABLE ACTUAL
+                                td
+                                    if act.current_responsible_name
+                                        strong= act.current_responsible_name
+                                    else if act.current_responsible && act.current_responsible.full_name
+                                        = act.current_responsible.full_name
+                                    else
+                                        span(style='color:#888;') Sin asignar
+
+                                td.actions
+                                    a.action-btn.action-view(
+                                        href=dashboardUrl + '/' + act.id
+                                    ) Ver
+
+                                    if user.role === 'admin' && act.status !== 'cancelada'
+                                        a.action-btn.action-view(
+                                            href=dashboardUrl + '/' + act.id + '#administracion'
+                                        ) Editar
+
+                                    //- TOMAR ACTIVIDAD
+                                    if act.status === 'disponible' || act.status === 'devuelta'
+                                        form(
+                                            method='POST'
+                                            action=dashboardUrl + '/' + act.id + '/tomar'
+                                            style='display:inline-flex; flex-direction:column; gap:6px; min-width:180px;'
+                                        )
+                                            input(
+                                                type='text'
+                                                name='responsible_name'
+                                                placeholder='Nombre del responsable'
+                                                required
+                                                maxlength='120'
+                                                autocomplete='off'
+                                                style='padding:8px; border:1px solid #ccc; border-radius:6px; width:100%;'
+                                            )
+
+                                            button.action-btn(
+                                                type='submit'
+                                                style='width:100%;'
+                                            ) Tomar actividad
+
+                                    //- TERMINAR O LIBERAR
+                                    if act.status === 'en_proceso' && (act.current_responsible_id === user.id || user.role === 'admin')
+                                        form(
+                                            method='POST'
+                                            action=dashboardUrl + '/' + act.id + '/terminar'
+                                            style='display:inline-block'
+                                        )
+                                            button.action-btn(type='submit') Terminar
+
+                                        form(
+                                            method='POST'
+                                            action=dashboardUrl + '/' + act.id + '/liberar'
+                                            style='display:inline-block'
+                                        )
+                                            button.action-btn(type='submit') Liberar
+
+                                    //- VALIDAR O DEVOLVER
+                                    if act.status === 'pendiente_validacion' && user.role === 'admin'
+                                        form(
+                                            method='POST'
+                                            action=dashboardUrl + '/' + act.id + '/validar'
+                                            style='display:inline-block'
+                                        )
+                                            button.action-btn(type='submit') Validar
+
+                                        form(
+                                            method='POST'
+                                            action=dashboardUrl + '/' + act.id + '/devolver'
+                                            style='display:inline-block'
+                                        )
+                                            button.action-btn(type='submit') Devolver
+
+                                    //- DESVALIDAR
+                                    if act.status === 'validada' && user.role === 'admin'
+                                        a.action-btn.action-view(
+                                            href=dashboardUrl + '/' + act.id
+                                        ) Desvalidar
+
+                                    //- REACTIVAR
+                                    if act.status === 'cancelada' && user.role === 'admin'
+                                        a.action-btn.action-view(
+                                            href=dashboardUrl + '/' + act.id
+                                        ) Reactivar
+
+            +paginacion
+
+        else if categoriaFiltro || etiquetaFiltro || periodoFiltro === 'hoy'
+            .empty-state
+                h3 No hay actividades
+
+                if periodoFiltro === 'hoy'
+                    p No se encontraron actividades recibidas hoy con los filtros seleccionados.
+
+                    a.action-btn.action-view(
+                        href=urlTodas || dashboardUrl
+                    )
+                        | Consultar todas las actividades
+
+                else if categoriaFiltro || etiquetaFiltro
+                    p No se encontraron actividades con los filtros seleccionados.
+
+                    a.action-btn.action-view(
+                        href=dashboardUrl + '/historial'
+                    )
+                        | Limpiar filtros
+
+                else
+                    p Las capturas aparecerán aquí cuando se registren.
+        else
+            .empty-state(style='margin-top:18px;')
+                h3 Selecciona una categoría
+                p El desglose de actividades aparecerá aquí cuando selecciones una porción de la gráfica.
+
+
+    style.
+        .category-chart-card{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:18px;margin-top:10px}
+        .category-chart-layout{display:grid;grid-template-columns:minmax(280px,1fr) minmax(230px,.8fr);gap:24px;align-items:center}
+        .category-chart-visual{min-width:0}
+        .category-chart-help{color:#64748b;font-size:13px;margin:0 0 10px}
+        #graficaCategorias{display:block;width:100%;max-width:340px;margin:0 auto;overflow:visible}
+        .category-chart-slice{cursor:pointer;stroke:#fff;stroke-width:2;transition:opacity .15s,transform .15s;transform-origin:160px 160px}
+        .category-chart-slice:hover,.category-chart-slice.is-selected{stroke:#0f172a;stroke-width:3;filter:brightness(1.06)}
+        .category-chart-legend{display:flex;flex-wrap:wrap;gap:8px 14px;justify-content:center;margin-top:12px}
+        .category-chart-legend button{border:0;background:transparent;padding:4px 2px;display:inline-flex;align-items:center;gap:7px;color:#334155;cursor:pointer;font-size:12px}
+        .category-chart-dot{width:10px;height:10px;border-radius:50%;display:inline-block;flex:0 0 10px}
+        .category-chart-detail{border:1px solid #e2e8f0;background:#f8fafc;border-radius:12px;padding:20px;min-height:180px}
+        .category-chart-detail h3{margin:0 0 10px;font-size:18px}
+        .category-chart-detail p{color:#475569;line-height:1.5}
+        .category-chart-detail .category-detail-number{font-size:26px;font-weight:750;color:#1e40af;margin:8px 0}
+        @media(max-width:700px){.category-chart-layout{grid-template-columns:1fr}.category-chart-detail{min-height:0}}
+
+    script.
+        (() => {
+        const root = document.getElementById('categoryChart');
+        const svg = document.getElementById('graficaCategorias');
+        if (!root || !svg) return;
+        let categorias = [];
+        try { categorias = JSON.parse(root.dataset.categorias || '[]'); }
+        catch (e) { console.error('No se pudo leer el resumen por categoría', e); return; }
+        const total = Number(root.dataset.total || 0);
+        const categoriaSeleccionada = root.dataset.selected || '';
+        const colores = ['#2563eb','#0f766e','#7c3aed','#d97706','#db2777','#0891b2','#65a30d','#64748b'];
+        const ns = 'http://www.w3.org/2000/svg';
+        const crear = (tag, attrs = {}) => {
+            const el = document.createElementNS(ns, tag);
+            Object.entries(attrs).forEach(([k,v]) => el.setAttribute(k, String(v)));
+            return el;
+        };
+        const centro = 160, radio = 132;
+        const punto = (angulo) => ({x:centro+radio*Math.cos(angulo),y:centro+radio*Math.sin(angulo)});
+        const detalleTitulo = document.getElementById('detalleCategoriaTitulo');
+        const detalleTexto = document.getElementById('detalleCategoriaTexto');
+        const detalleLink = document.getElementById('detalleCategoriaLink');
+        const leyenda = document.getElementById('leyendaCategorias');
+        const segmentos = [];
+        let angulo = -Math.PI/2;
+        const visibles = categorias.filter(c => Number(c.actividades) > 0);
+        const mostrarDetalle = (categoria) => {
+            if (!categoria) return;
+            detalleTitulo.textContent = categoria.label;
+            const cantidad = Number(categoria.actividades) || 0;
+            const modelos = Number(categoria.modelos) || 0;
+            const porcentaje = total ? (cantidad/total*100).toLocaleString('es-MX',{maximumFractionDigits:1}) : '0';
+            detalleTexto.replaceChildren();
+            const n = document.createElement('p'); n.className='category-detail-number';
+            n.textContent = cantidad.toLocaleString('es-MX') + ' actividades';
+            const m = document.createElement('p'); m.textContent = modelos.toLocaleString('es-MX') + ' modelos · ' + porcentaje + '% del total';
+            detalleTexto.append(n,m);
+            detalleLink.hidden = false;
+            segmentos.forEach(x => x.el.classList.toggle('is-selected', x.key === categoria.key));
+            Array.from(leyenda.querySelectorAll('button')).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.key === categoria.key)));
+        };
+        const navegarAlDesglose = (categoria) => {
+            if (!categoria) return;
+            const params = new URLSearchParams(window.location.search);
+            const seleccionActual = params.get('category') || '';
+            if (seleccionActual === categoria.key) {
+            params.delete('category');
+            params.delete('page');
+            } else {
+            params.set('category', categoria.key);
+            params.delete('page');
+            }
+            const query = params.toString();
+            window.location.href = window.location.pathname + (query ? '?' + query : '') + (params.get('category') ? '#desgloseCategoria' : '');
+        };
+        visibles.forEach((c, index) => {
+            const fraccion = Number(c.actividades)/total;
+            const siguiente = angulo + fraccion*Math.PI*2;
+            let path;
+            if (visibles.length === 1) {
+            path = crear('circle',{cx:centro,cy:centro,r:radio,fill:colores[index%colores.length],class:'category-chart-slice',tabindex:0,role:'button','aria-label':`${c.label}: ${c.actividades} actividades`});
+            } else {
+            const a = punto(angulo), b = punto(siguiente);
+            const grande = siguiente-angulo > Math.PI ? 1 : 0;
+            path = crear('path',{d:`M ${centro} ${centro} L ${a.x} ${a.y} A ${radio} ${radio} 0 ${grande} 1 ${b.x} ${b.y} Z`,fill:colores[index%colores.length],class:'category-chart-slice',tabindex:0,role:'button','aria-label':`${c.label}: ${c.actividades} actividades`});
+            }
+            const title = crear('title'); title.textContent = `${c.label}: ${Number(c.actividades).toLocaleString('es-MX')} actividades`;
+            path.appendChild(title);
+            path.addEventListener('click',()=>navegarAlDesglose(c));
+            path.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();navegarAlDesglose(c);}});
+            svg.appendChild(path); segmentos.push({key:c.key,el:path});
+            const btn=document.createElement('button'); btn.type='button'; btn.dataset.key=c.key; btn.setAttribute('aria-pressed','false');
+            const dot=document.createElement('span'); dot.className='category-chart-dot'; dot.style.backgroundColor=colores[index%colores.length];
+            const label=document.createElement('span'); label.textContent=c.label;
+            btn.append(dot,label); btn.addEventListener('click',()=>navegarAlDesglose(c)); leyenda.appendChild(btn);
+            angulo=siguiente;
+        });
+        if (!visibles.length) {
+            const texto=crear('text',{x:centro,y:centro,'text-anchor':'middle','dominant-baseline':'middle',fill:'#64748b','font-size':14});
+            texto.textContent='Sin actividades'; svg.appendChild(texto);
+        } else {
+            const hueco=crear('circle',{cx:centro,cy:centro,r:72,fill:'#fff'}); svg.appendChild(hueco);
+            const numero=crear('text',{x:centro,y:centro-5,'text-anchor':'middle','font-size':27,'font-weight':700,fill:'#0f172a'}); numero.textContent=total.toLocaleString('es-MX'); svg.appendChild(numero);
+            const etiqueta=crear('text',{x:centro,y:centro+19,'text-anchor':'middle','font-size':11,fill:'#64748b'}); etiqueta.textContent='actividades'; svg.appendChild(etiqueta);
+            const seleccionada = visibles.find(c => c.key === categoriaSeleccionada);
+            if (seleccionada) mostrarDetalle(seleccionada);
+            else {
+            detalleLink.hidden = true;
+            segmentos.forEach(x => x.el.classList.remove('is-selected'));
+            }
+        }
+        })();

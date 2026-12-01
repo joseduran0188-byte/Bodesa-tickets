@@ -1,4 +1,3 @@
-
 doctype html
 html(lang="es")
     head
@@ -48,7 +47,12 @@ html(lang="es")
                         if user.role === 'admin' || user.role === 'tecnico'
                             a(href=`/sesion/${sessionToken}/actividades`)
                                 i.fa-solid.fa-inbox
-                                |  Capturas
+                                |  Pendientes
+
+                            //- Histórico separado de la bandeja operativa
+                            a(href=`/sesion/${sessionToken}/actividades/historial`)
+                                i.fa-solid.fa-box-archive
+                                |  Historial
 
                             //- Tablero Kanban
                             a(href=`/sesion/${sessionToken}/actividades/tablero`)
