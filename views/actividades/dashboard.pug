@@ -1,198 +1,185 @@
 extends ../layout
 
-mixin paginacion
-    if totalPaginas > 1
-        nav.oper-pagination(aria-label='Paginación de pendientes')
-            span Mostrando #{desdeRegistro}–#{hastaRegistro} de #{totalActividades} pendientes
-            .oper-pagination-actions
-                if tienePaginaAnterior
-                    a(href=paginationUrl(1)) « Primera
-                    a(href=paginationUrl(paginaAnterior)) ‹ Anterior
-                each numero in paginas
-                    if numero === paginaActual
-                        span.is-current= numero
-                    else
-                        a(href=paginationUrl(numero))= numero
-                if tienePaginaSiguiente
-                    a(href=paginationUrl(paginaSiguiente)) Siguiente ›
-                    a(href=paginationUrl(totalPaginas)) Última »
-
 block content
     .container.oper-dashboard
         header.oper-header
             .oper-heading
                 span.oper-eyebrow BODESA TI · CONTROL OPERATIVO
                 h1 Pendientes de trabajo
-                p Vista de seguimiento para priorizar, asignar y dar continuidad a las solicitudes sin finalizar.
-            .oper-header-actions
-                a.oper-btn.oper-btn-light(href=dashboardUrl + '/tablero') Tablero
-                a.oper-btn.oper-btn-light(href=dashboardUrl + '/mi-trabajo') Mi trabajo
-                a.oper-btn.oper-btn-primary(href=dashboardUrl + '/metricas') Métricas
+                p Consulta primero el resumen y entra únicamente al apartado que necesitas revisar.
 
-        section.oper-kpis(aria-label='Resumen de pendientes')
-            article.oper-kpi.oper-kpi-main
-                .oper-kpi-top
-                    span Total sin finalizar
-                    span.oper-kpi-mark ●
-                strong= resumenOperativo.totalSinFinalizar.toLocaleString('es-MX')
-                p Solicitudes que todavía requieren seguimiento.
-            article.oper-kpi
-                .oper-kpi-top
-                    span Pendientes asignados
-                    span.oper-kpi-icon.oper-icon-assigned A
-                strong= resumenOperativo.pendientesAsignados.toLocaleString('es-MX')
-                p Actividades abiertas con responsable actual.
-            article.oper-kpi
-                .oper-kpi-top
-                    span Pendientes libres
-                    span.oper-kpi-icon.oper-icon-free ↗
-                strong= resumenOperativo.pendientesLibres.toLocaleString('es-MX')
-                p Sin responsable activo; incluye nuevas disponibles y devueltas sin asignación.
+        if !scope
+            section.oper-kpis(aria-label='Resumen de pendientes')
+                a.oper-kpi.oper-kpi-total(href=urlScope('total'))
+                    .oper-kpi-top
+                        span Total sin finalizar
+                        i.fa-solid.fa-layer-group
+                    strong= resumenOperativo.totalSinFinalizar.toLocaleString('es-MX')
+                    p Todas las actividades que todavía requieren seguimiento.
+                    span.oper-kpi-link
+                        | Ver desglose
+                        i.fa-solid.fa-arrow-right
+                a.oper-kpi.oper-kpi-assigned(href=urlScope('assigned'))
+                    .oper-kpi-top
+                        span Pendientes asignados
+                        i.fa-solid.fa-user-check
+                    strong= resumenOperativo.pendientesAsignados.toLocaleString('es-MX')
+                    p Actividades abiertas con responsable actual.
+                    span.oper-kpi-link
+                        | Ver desglose
+                        i.fa-solid.fa-arrow-right
+                a.oper-kpi.oper-kpi-free(href=urlScope('free'))
+                    .oper-kpi-top
+                        span Pendientes por asignar
+                        i.fa-solid.fa-inbox
+                    strong= resumenOperativo.pendientesLibres.toLocaleString('es-MX')
+                    p Actividades libres, sin responsable activo.
+                    span.oper-kpi-link
+                        | Ver desglose
+                        i.fa-solid.fa-arrow-right
+        else
+            nav.oper-breadcrumb(aria-label='Navegación')
+                a(href=dashboardUrl) Resumen
+                i.fa-solid.fa-chevron-right
+                span= scopeLabel
+                if categoriaSeleccionada
+                    i.fa-solid.fa-chevron-right
+                    span= categoriaLabel(categoriaSeleccionada)
 
-        section.oper-section.oper-queue
-            .oper-section-heading
-                div
-                    span.oper-eyebrow BANDEJA DE TRABAJO
-                    h2 Cola de pendientes
-                    p Se muestran únicamente actividades sin finalizar. Las más antiguas aparecen primero.
-                .oper-heading-count
-                    strong= totalActividades.toLocaleString('es-MX')
-                    span resultados
-            .oper-filter-panel
-                form(method='GET' action=dashboardUrl class='oper-filters')
-                    .oper-filter-field
-                        label(for='oper-category') Categoría
-                        select#oper-category(name='category')
-                            option(value='') Todas las categorías
-                            each categoria in categoriasFiltro
-                                option(value=categoria.key selected=(categoriaFiltro === categoria.key))= categoria.label
-                    .oper-filter-field
-                        label(for='oper-tag') Etiqueta
-                        select#oper-tag(name='tag')
-                            option(value='') Todas las etiquetas
-                            each etiqueta in etiquetasFiltro
-                                option(value=etiqueta.key selected=(etiquetaFiltro === etiqueta.key))= etiqueta.label
-                    .oper-filter-field
-                        label(for='oper-period') Recepción
-                        select#oper-period(name='periodo')
-                            option(value='todas' selected=(periodoFiltro !== 'hoy')) Todas las fechas
-                            option(value='hoy' selected=(periodoFiltro === 'hoy')) Recibidas hoy
-                    button.oper-btn.oper-btn-primary(type='submit') Aplicar filtros
-                    a.oper-btn.oper-btn-light(href=dashboardUrl) Limpiar
-            if periodoFiltro === 'hoy'
-                p.oper-filter-note Filtro activo: actividades sin finalizar recibidas hoy (hora de México).
-            +paginacion
-            if activities && activities.length
-                .oper-table-wrap
-                    table.oper-table
-                        thead
-                            tr
-                                th Solicitud
-                                th Recibida
-                                th Categoría
-                                th Estado
-                                th Responsable
-                                th Prioridad
-                                th(style='text-align:right')
-                        tbody
-                            each act in activities
-                                - const fechaRecepcion = act.received_at || act.created_at
-                                - const diasAntiguedad = fechaRecepcion ? Math.max(0, Math.floor((Date.now() - new Date(fechaRecepcion).getTime()) / 86400000)) : null
-                                tr
-                                    td
-                                        a.oper-activity-title(href=dashboardUrl + '/' + act.id)= act.title || 'Actividad sin título'
-                                        small.oper-subline= act.requester_email || 'Remitente no disponible'
-                                    td
-                                        if fechaRecepcion
-                                            strong= new Date(fechaRecepcion).toLocaleString('es-MX', { timeZone: 'America/Mexico_City', dateStyle: 'short', timeStyle: 'short' })
-                                            small.oper-subline= (act.received_at ? 'Antigüedad: ' : 'Registro aprox.: ') + diasAntiguedad + (diasAntiguedad === 1 ? ' día' : ' días')
-                                        else
-                                            span.oper-muted Sin fecha
-                                    td
-                                        span.oper-category= categoriaLabel(act.catalog_category)
-                                    td
-                                        span(class='oper-status oper-status-' + act.status)= act.status === 'disponible' ? 'Libre' : (act.status === 'en_proceso' ? 'En proceso' : (act.status === 'pendiente_validacion' ? 'Por validar' : 'Devuelta'))
-                                    td
-                                        if act.current_responsible_name
-                                            strong= act.current_responsible_name
-                                        else if act.current_responsible && act.current_responsible.full_name
-                                            strong= act.current_responsible.full_name
-                                        else
-                                            span.oper-muted Sin asignar
-                                    td
-                                        span(class='oper-priority oper-priority-' + (act.priority || 'media'))= act.priority || 'Media'
-                                    td.oper-row-action
-                                        a.oper-btn.oper-btn-light(href=dashboardUrl + '/' + act.id) Abrir
-                +paginacion
+            if !categoriaSeleccionada
+                section.oper-section
+                    .oper-section-heading
+                        div
+                            span.oper-eyebrow DESGLOSE OPERATIVO
+                            h2= scopeLabel
+                            p Selecciona una categoría para consultar sus actividades.
+                        .oper-heading-count
+                            strong= (scope === 'assigned' ? resumenOperativo.pendientesAsignados : (scope === 'free' ? resumenOperativo.pendientesLibres : resumenOperativo.totalSinFinalizar)).toLocaleString('es-MX')
+                            span actividades
+                    if categoriasDesglose.length
+                        .oper-category-grid
+                            each categoria in categoriasDesglose
+                                a.oper-category-card(href=urlCategoria(categoria.key))
+                                    span.oper-category-icon
+                                        i.fa-solid.fa-folder-open
+                                    span.oper-category-copy
+                                        strong= categoria.label
+                                        small Ver actividades de esta categoría
+                                    span.oper-category-count= categoria.total.toLocaleString('es-MX')
+                                    i.fa-solid.fa-chevron-right.oper-category-arrow
+                    else
+                        .oper-empty
+                            i.fa-regular.fa-folder-open
+                            h3 No hay actividades en este apartado
+                            p Cuando existan pendientes, aparecerán aquí agrupados por categoría.
             else
-                .oper-empty
-                    span.oper-empty-icon ✓
-                    h3 No hay pendientes con estos filtros
-                    p Cuando existan actividades sin finalizar, aparecerán aquí ordenadas por antigüedad.
-                    if categoriaFiltro || etiquetaFiltro || periodoFiltro === 'hoy'
-                        a.oper-btn.oper-btn-light(href=dashboardUrl) Quitar filtros
-            footer.oper-queue-footer
-                span Los estados finalizados y cancelados no aparecen en esta bandeja.
-                a(href=dashboardUrl + '/historial') Consultar historial completo →
-
-        section.oper-secondary-nav
-            a(href=dashboardUrl + '/tablero')
-                strong Tablero de trabajo
-                span Consulta la distribución de pendientes por estado.
-            a(href=dashboardUrl + '/mi-trabajo')
-                strong Mi trabajo
-                span Revisa las actividades asignadas a tu usuario.
-            a(href=dashboardUrl + '/metricas')
-                strong Métricas
-                span Analiza productividad y tendencias.
-            a(href=dashboardUrl + '/historial')
-                strong Historial
-                span Consulta actividades finalizadas, canceladas y anteriores.
+                section.oper-section
+                    .oper-section-heading
+                        div
+                            span.oper-eyebrow DETALLE DE CATEGORÍA
+                            h2= categoriaLabel(categoriaSeleccionada)
+                            p= scopeLabel + ' · actividades ordenadas desde la más antigua'
+                        .oper-heading-count
+                            strong= totalActividades.toLocaleString('es-MX')
+                            span resultados
+                    if totalActividades > 0
+                        nav.oper-pagination(aria-label='Paginación')
+                            span Mostrando #{desdeRegistro}–#{hastaRegistro} de #{totalActividades}
+                            .oper-pagination-actions
+                                if tienePaginaAnterior
+                                    a(href=paginationUrl(1)) « Primera
+                                    a(href=paginationUrl(paginaAnterior)) ‹ Anterior
+                                each numero in paginas
+                                    if numero === paginaActual
+                                        span.is-current= numero
+                                    else
+                                        a(href=paginationUrl(numero))= numero
+                                if tienePaginaSiguiente
+                                    a(href=paginationUrl(paginaSiguiente)) Siguiente ›
+                                    a(href=paginationUrl(totalPaginas)) Última »
+                        .oper-table-wrap
+                            table.oper-table
+                                thead
+                                    tr
+                                        th Solicitud
+                                        th Recibida
+                                        th Estado
+                                        th Responsable
+                                        th Prioridad
+                                        th(style='text-align:right')
+                                tbody
+                                    each act in activities
+                                        - const fechaRecepcion = act.received_at || act.created_at
+                                        - const diasAntiguedad = fechaRecepcion ? Math.max(0, Math.floor((Date.now() - new Date(fechaRecepcion).getTime()) / 86400000)) : null
+                                        tr
+                                            td
+                                                a.oper-activity-title(href=dashboardUrl + '/' + act.id)= act.title || 'Actividad sin título'
+                                                small.oper-subline= act.requester_email || 'Remitente no disponible'
+                                            td
+                                                if fechaRecepcion
+                                                    strong= new Date(fechaRecepcion).toLocaleString('es-MX', { timeZone: 'America/Mexico_City', dateStyle: 'short', timeStyle: 'short' })
+                                                    small.oper-subline= 'Antigüedad: ' + diasAntiguedad + (diasAntiguedad === 1 ? ' día' : ' días')
+                                                else
+                                                    span.oper-muted Sin fecha
+                                            td
+                                                span(class='oper-status oper-status-' + act.status)= act.status === 'disponible' ? 'Libre' : (act.status === 'en_proceso' ? 'En proceso' : (act.status === 'pendiente_validacion' ? 'Por validar' : 'Devuelta'))
+                                            td
+                                                if act.current_responsible_name
+                                                    strong= act.current_responsible_name
+                                                else if act.current_responsible && act.current_responsible.full_name
+                                                    strong= act.current_responsible.full_name
+                                                else
+                                                    span.oper-muted Sin asignar
+                                            td
+                                                span(class='oper-priority oper-priority-' + (act.priority || 'media'))= act.priority || 'Media'
+                                            td.oper-row-action
+                                                a.oper-btn.oper-btn-light(href=dashboardUrl + '/' + act.id) Abrir
+                        nav.oper-pagination(aria-label='Paginación inferior')
+                            span Página #{paginaActual} de #{totalPaginas}
+                            .oper-pagination-actions
+                                if tienePaginaAnterior
+                                    a(href=paginationUrl(paginaAnterior)) ‹ Anterior
+                                if tienePaginaSiguiente
+                                    a(href=paginationUrl(paginaSiguiente)) Siguiente ›
+                    else
+                        .oper-empty
+                            i.fa-regular.fa-folder-open
+                            h3 No hay actividades en esta categoría
+                            p No existen pendientes que coincidan con este apartado.
 
     style.
-        .oper-dashboard{max-width:1500px;margin:0 auto;padding-bottom:38px;color:#172033}
-        .oper-header{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;margin:10px 0 25px;padding:26px 28px;background:linear-gradient(115deg,#10233f,#193b61);border-radius:18px;color:#fff;box-shadow:0 12px 30px rgba(15,35,62,.12)}
+        .oper-dashboard{max-width:1450px;margin:0 auto;padding:18px 0 42px;color:#172033}
+        .oper-header{display:flex;justify-content:space-between;align-items:center;margin:10px 0 25px;padding:30px 34px;background:linear-gradient(115deg,#10233f,#193b61);border-radius:18px;color:#fff;box-shadow:0 12px 30px rgba(15,35,62,.12)}
         .oper-eyebrow{display:block;font-size:10px;font-weight:800;letter-spacing:1.35px;color:#6b86a6;margin-bottom:8px}
         .oper-header .oper-eyebrow{color:#a9c1db}
         .oper-heading h1{font-size:clamp(25px,3vw,34px);line-height:1.15;margin:0 0 8px;color:#fff}
-        .oper-heading p{margin:0;color:#d0dceb;font-size:14px;max-width:660px}
-        .oper-header-actions{display:flex;flex-wrap:wrap;gap:8px}
-        .oper-btn{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:9px 14px;border-radius:9px;border:1px solid transparent;text-decoration:none;font-size:12px;font-weight:750;cursor:pointer;white-space:nowrap}
-        .oper-btn-primary{background:#2563eb;color:#fff;border-color:#2563eb}
-        .oper-btn-primary:hover{background:#1d4ed8;color:#fff}
-        .oper-btn-light{background:#fff;color:#334155;border-color:#dce3ec}
-        .oper-btn-light:hover{background:#f1f5f9;color:#172033}
-        .oper-header .oper-btn-light{background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.24);color:#fff}
-        .oper-header .oper-btn-light:hover{background:rgba(255,255,255,.18)}
-        .oper-kpis{display:grid;grid-template-columns:1.25fr 1fr 1fr;gap:14px;margin-bottom:24px}
-        .oper-kpi{background:#fff;border:1px solid #e3e9f0;border-radius:15px;padding:20px 22px;box-shadow:0 3px 12px rgba(15,23,42,.035)}
-        .oper-kpi-main{background:#f5f8fc;border-color:#cbd8e7}
-        .oper-kpi-top{display:flex;justify-content:space-between;align-items:center;color:#526176;font-size:13px;font-weight:700}
-        .oper-kpi strong{display:block;font-size:36px;line-height:1.2;letter-spacing:-1px;margin:12px 0 5px;color:#142943;font-variant-numeric:tabular-nums}
-        .oper-kpi p{font-size:12px;color:#718096;margin:0}
-        .oper-kpi-mark{color:#2563eb;font-size:13px}.oper-kpi-icon{display:grid;place-items:center;width:25px;height:25px;border-radius:8px;font-size:12px;font-weight:800}
-        .oper-icon-assigned{background:#e7efff;color:#2457a6}.oper-icon-free{background:#e5f5ef;color:#147a57}
+        .oper-heading p{margin:0;color:#d0dceb;font-size:14px;max-width:700px}
+        .oper-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:0 auto;max-width:1250px}
+        .oper-kpi{display:flex;flex-direction:column;min-height:220px;padding:25px 26px;background:#fff;border:1px solid #e3e9f0;border-radius:16px;box-shadow:0 5px 18px rgba(15,23,42,.045);text-decoration:none;transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease}
+        .oper-kpi:hover{transform:translateY(-3px);box-shadow:0 12px 25px rgba(15,35,62,.10);border-color:#b9cbe0}
+        .oper-kpi-top{display:flex;align-items:center;justify-content:space-between;color:#526176;font-size:14px;font-weight:750}
+        .oper-kpi-top i{display:grid;place-items:center;width:38px;height:38px;border-radius:11px;background:#edf3fa;color:#31577e;font-size:16px}
+        .oper-kpi strong{display:block;font-size:43px;line-height:1.15;letter-spacing:-1.5px;margin:20px 0 7px;color:#142943;font-variant-numeric:tabular-nums}
+        .oper-kpi p{margin:0 0 18px;color:#718096;font-size:12px;line-height:1.5}
+        .oper-kpi-link{display:flex;align-items:center;gap:8px;margin-top:auto;color:#2459a2;font-size:12px;font-weight:800}
+        .oper-kpi-assigned{border-top:4px solid #2862b2}.oper-kpi-free{border-top:4px solid #27815a}.oper-kpi-total{border-top:4px solid #183b62}
+        .oper-kpi-assigned .oper-kpi-top i{background:#eaf1ff;color:#2459a2}.oper-kpi-free .oper-kpi-top i{background:#e8f6ef;color:#18734e}
+        .oper-breadcrumb{display:flex;align-items:center;gap:11px;margin:0 0 17px;color:#8491a2;font-size:12px}.oper-breadcrumb a{color:#2459a2;text-decoration:none;font-weight:750}.oper-breadcrumb i{font-size:9px;color:#aab4c0}
         .oper-section{background:#fff;border:1px solid #e3e9f0;border-radius:16px;box-shadow:0 3px 14px rgba(15,23,42,.035);overflow:hidden}
-        .oper-section-heading{display:flex;justify-content:space-between;align-items:flex-end;gap:15px;padding:22px 24px 16px}
+        .oper-section-heading{display:flex;justify-content:space-between;align-items:flex-end;gap:15px;padding:23px 25px 19px;border-bottom:1px solid #edf0f4}
         .oper-section-heading h2{font-size:21px;margin:0 0 5px;color:#182b43}.oper-section-heading p{margin:0;color:#718096;font-size:12px}
-        .oper-heading-count{text-align:right;color:#718096;font-size:11px}.oper-heading-count strong{display:block;color:#203b5d;font-size:23px}
-        .oper-filter-panel{margin:0 24px 16px;padding:14px;background:#f7f9fc;border:1px solid #e8edf3;border-radius:11px}
-        .oper-filters{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap}.oper-filter-field{flex:1;min-width:155px}
-        .oper-filter-field label{display:block;font-size:11px;font-weight:750;color:#536277;margin:0 0 5px}
-        .oper-filter-field select{width:100%;height:38px;border:1px solid #d8e0e9;border-radius:8px;padding:0 10px;background:#fff;color:#243449;font-size:12px}
-        .oper-filter-note{margin:0 24px 12px;padding:9px 12px;background:#eff6ff;color:#2457a6;border-radius:8px;font-size:12px}
-        .oper-pagination{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 24px;color:#6b7788;font-size:11px}
+        .oper-heading-count{text-align:right;color:#718096;font-size:11px}.oper-heading-count strong{display:block;color:#203b5d;font-size:24px}
+        .oper-category-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px;padding:20px 24px}
+        .oper-category-card{display:flex;align-items:center;gap:13px;min-width:0;padding:17px;border:1px solid #e5eaf0;border-radius:11px;text-decoration:none;transition:background .15s,border-color .15s}
+        .oper-category-card:hover{background:#f8fbff;border-color:#b9cbe0}
+        .oper-category-icon{display:grid;place-items:center;flex:0 0 38px;height:38px;border-radius:10px;background:#edf3fa;color:#31577e}
+        .oper-category-copy{display:flex;flex-direction:column;gap:4px;min-width:0}.oper-category-copy strong{color:#263b55;font-size:13px}.oper-category-copy small{color:#8995a4;font-size:10px}
+        .oper-category-count{margin-left:auto;color:#203b5d;font-size:21px;font-weight:800;font-variant-numeric:tabular-nums}.oper-category-arrow{color:#9aa7b6;font-size:11px;margin-left:3px}
+        .oper-pagination{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 24px;color:#6b7788;font-size:11px}
         .oper-pagination-actions{display:flex;gap:5px;flex-wrap:wrap}.oper-pagination-actions a,.oper-pagination-actions span{padding:6px 9px;border:1px solid #e0e6ed;border-radius:6px;text-decoration:none;color:#40536a}.oper-pagination-actions .is-current{background:#1e3a5f;color:#fff;border-color:#1e3a5f}
-        .oper-table-wrap{overflow-x:auto;border-top:1px solid #edf0f4}.oper-table{width:100%;border-collapse:collapse;min-width:850px}
-        .oper-table th{background:#f8fafc;text-align:left;color:#68778b;font-size:10px;text-transform:uppercase;letter-spacing:.55px;padding:12px 15px;font-weight:800}
-        .oper-table td{padding:13px 15px;border-top:1px solid #edf1f5;font-size:12px;color:#344256;vertical-align:middle}
-        .oper-table tbody tr:hover{background:#fafcff}.oper-activity-title{display:block;color:#1d3d63;font-size:13px;font-weight:750;text-decoration:none;max-width:380px}.oper-activity-title:hover{text-decoration:underline}
-        .oper-subline{display:block;margin-top:4px;color:#8290a1;font-size:10px}.oper-category{display:inline-block;background:#f0f4f8;color:#43556c;border-radius:6px;padding:5px 7px;font-size:10px;font-weight:700}
-        .oper-status,.oper-priority{display:inline-block;padding:5px 8px;border-radius:20px;font-size:10px;font-weight:750;white-space:nowrap}
-        .oper-status-disponible{background:#e8f5ee;color:#18734e}.oper-status-en_proceso{background:#eaf1ff;color:#2855a0}.oper-status-pendiente_validacion{background:#fff4df;color:#99610b}.oper-status-devuelta{background:#fff0ed;color:#a23d2e}
-        .oper-priority-urgente{background:#fee2e2;color:#b42318}.oper-priority-alta{background:#ffedd5;color:#a44b0a}.oper-priority-media{background:#edf2f7;color:#526174}.oper-priority-baja{background:#f1f5f9;color:#64748b}
-        .oper-row-action{text-align:right}.oper-muted{color:#8995a4;font-size:11px}.oper-empty{text-align:center;padding:48px 20px 52px}.oper-empty-icon{display:grid;place-items:center;width:42px;height:42px;border-radius:50%;margin:0 auto 12px;background:#eaf5ef;color:#168052;font-size:20px}.oper-empty h3{margin:0 0 6px;color:#263b55;font-size:17px}.oper-empty p{margin:0 0 15px;color:#7a8798;font-size:12px}
-        .oper-queue-footer{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:13px 24px;border-top:1px solid #edf0f4;color:#8390a0;font-size:10px}.oper-queue-footer a{color:#315d8a;font-weight:750;text-decoration:none}
-        .oper-secondary-nav{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:16px}.oper-secondary-nav a{display:block;padding:15px 17px;border:1px solid #e3e9f0;background:#fff;border-radius:12px;text-decoration:none}.oper-secondary-nav strong{display:block;color:#29425f;font-size:12px;margin-bottom:4px}.oper-secondary-nav span{display:block;color:#8190a2;font-size:10px;line-height:1.45}
-        @media(max-width:850px){.oper-header{align-items:flex-start;flex-direction:column}.oper-kpis{grid-template-columns:1fr 1fr}.oper-kpi-main{grid-column:1/-1}.oper-secondary-nav{grid-template-columns:1fr 1fr}}
-        @media(max-width:560px){.oper-header{padding:21px 18px}.oper-header-actions{width:100%}.oper-kpis{grid-template-columns:1fr}.oper-kpi-main{grid-column:auto}.oper-section-heading{padding:18px;align-items:flex-start}.oper-filter-panel{margin:0 12px 14px}.oper-filters{display:grid;grid-template-columns:1fr 1fr}.oper-filter-field{min-width:0}.oper-pagination{padding:10px 14px;align-items:flex-start;flex-direction:column}.oper-queue-footer{padding:13px 15px;align-items:flex-start;flex-direction:column}.oper-secondary-nav{grid-template-columns:1fr}}
+        .oper-table-wrap{overflow-x:auto;border-top:1px solid #edf0f4}.oper-table{width:100%;border-collapse:collapse;min-width:800px}.oper-table th{background:#f8fafc;text-align:left;color:#68778b;font-size:10px;text-transform:uppercase;letter-spacing:.55px;padding:12px 15px;font-weight:800}.oper-table td{padding:13px 15px;border-top:1px solid #edf1f5;font-size:12px;color:#344256;vertical-align:middle}.oper-table tbody tr:hover{background:#fafcff}
+        .oper-activity-title{display:block;color:#1d3d63;font-size:13px;font-weight:750;text-decoration:none;max-width:380px}.oper-activity-title:hover{text-decoration:underline}.oper-subline{display:block;margin-top:4px;color:#8290a1;font-size:10px}.oper-status,.oper-priority{display:inline-block;padding:5px 8px;border-radius:20px;font-size:10px;font-weight:750;white-space:nowrap}.oper-status-disponible{background:#e8f5ee;color:#18734e}.oper-status-en_proceso{background:#eaf1ff;color:#2855a0}.oper-status-pendiente_validacion{background:#fff4df;color:#99610b}.oper-status-devuelta{background:#fff0ed;color:#a23d2e}.oper-priority-urgente{background:#fee2e2;color:#b42318}.oper-priority-alta{background:#ffedd5;color:#a44b0a}.oper-priority-media{background:#edf2f7;color:#526174}.oper-priority-baja{background:#f1f5f9;color:#64748b}.oper-row-action{text-align:right}.oper-muted{color:#8995a4;font-size:11px}
+        .oper-btn{display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:8px 12px;border-radius:8px;border:1px solid #dce3ec;text-decoration:none;font-size:11px;font-weight:750;white-space:nowrap}.oper-btn-light{background:#fff;color:#334155}.oper-btn-light:hover{background:#f1f5f9}
+        .oper-empty{text-align:center;padding:55px 20px}.oper-empty>i{font-size:28px;color:#9aa9ba;margin-bottom:12px}.oper-empty h3{margin:0 0 6px;color:#263b55;font-size:17px}.oper-empty p{margin:0;color:#7a8798;font-size:12px}
+        @media(max-width:800px){.oper-kpis{grid-template-columns:1fr;max-width:520px}.oper-kpi{min-height:185px}.oper-category-grid{grid-template-columns:1fr}}
+        @media(max-width:560px){.oper-dashboard{padding-top:8px}.oper-header{padding:23px 20px;margin-top:5px}.oper-section-heading{padding:19px;align-items:flex-start}.oper-category-grid{padding:13px}.oper-category-card{padding:13px}.oper-pagination{padding:10px 14px;align-items:flex-start;flex-direction:column}}

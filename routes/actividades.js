@@ -709,85 +709,126 @@ function aplicarFiltroCategoria(consulta, categoriaFiltro) {
 // PANEL OPERATIVO: SOLO ACTIVIDADES SIN FINALIZAR
 // El histórico se consulta en /historial.
 // ========================================
+
 router.get('/', async (req, res) => {
   try {
     const REGISTROS_POR_PAGINA = 15;
-    const { categoriaFiltro, etiquetaFiltro, periodoFiltro } = obtenerFiltros(req);
+    const scopeSolicitado = String(req.query.scope || '').trim().toLowerCase();
+    const scopesValidos = ['total', 'assigned', 'free'];
+    const scope = scopesValidos.includes(scopeSolicitado) ? scopeSolicitado : '';
+    const categoriaSolicitada = String(req.query.category || '').trim();
+    const categoriaValida = CATEGORIAS_RESUMEN.some(c => c.key === categoriaSolicitada);
+    const categoriaSeleccionada = categoriaValida ? categoriaSolicitada : '';
     const pageParam = String(req.query.page || '1');
     const paginaSolicitada = /^\d+$/.test(pageParam) ? Number(pageParam) : 1;
     const paginaInicial = Math.max(1, paginaSolicitada);
     const desde = (paginaInicial - 1) * REGISTROS_POR_PAGINA;
     const hasta = desde + REGISTROS_POR_PAGINA - 1;
 
-    // Conteos ligeros: no descargan el histórico completo.
     const contar = (configurar) => {
       let q = req.supabase.from('activities').select('id', { count: 'exact', head: true });
-      q = configurar(q);
+      q = configurar(q.in('status', ESTADOS_OPERATIVOS));
       return q;
     };
-    const totalQuery = contar(q => q.in('status', ESTADOS_OPERATIVOS));
-    const asignadasQuery = contar(q => q.in('status', ESTADOS_OPERATIVOS).not('current_responsible_id', 'is', null));
-    const libresQuery = contar(q => q.in('status', ESTADOS_OPERATIVOS).is('current_responsible_id', null));
+    const totalQuery = contar(q => q);
+    const asignadasQuery = contar(q => q.not('current_responsible_id', 'is', null));
+    const libresQuery = contar(q => q.is('current_responsible_id', null));
     const [totalResp, asignadasResp, libresResp] = await Promise.all([totalQuery, asignadasQuery, libresQuery]);
-    for (const r of [totalResp, asignadasResp, libresResp]) {
-      if (r.error) throw r.error;
-    }
+    for (const r of [totalResp, asignadasResp, libresResp]) if (r.error) throw r.error;
+
     const resumenOperativo = {
       totalSinFinalizar: totalResp.count || 0,
       pendientesAsignados: asignadasResp.count || 0,
       pendientesLibres: libresResp.count || 0
     };
 
-    let consulta = req.supabase
-      .from('activities')
-      .select(`*, current_responsible:profiles!activities_current_responsible_id_fkey(full_name,email)`, { count: 'exact' })
-      .in('status', ESTADOS_OPERATIVOS);
-    consulta = aplicarFiltroCategoria(consulta, categoriaFiltro);
-    if (etiquetaFiltro) {
-      consulta = consulta.filter('operational_tags', 'cs', JSON.stringify([etiquetaFiltro]));
-    }
-    const rangoHoy = periodoFiltro === 'hoy' ? obtenerRangoHoyMexico() : null;
-    if (rangoHoy) consulta = consulta.gte('received_at', rangoHoy.inicio).lt('received_at', rangoHoy.fin);
+    // La primera pantalla solo ejecuta conteos ligeros. El desglose por categoría
+    // se calcula únicamente después de seleccionar uno de los tres indicadores.
+    let categoriasDesglose = [];
+    let activities = [];
+    let totalActividades = 0;
+    let totalPaginas = 1;
+    let paginaActual = 1;
+    let paginas = [];
+    let rangoHoy = null;
 
-    const { data: activities, count, error } = await consulta
-      .order('received_at', { ascending: true, nullsFirst: true })
-      .order('created_at', { ascending: true })
-      .range(desde, hasta);
-    if (error) throw error;
+    if (scope) {
+      const configurarScope = q => {
+        q = q.in('status', ESTADOS_OPERATIVOS);
+        if (scope === 'assigned') q = q.not('current_responsible_id', 'is', null);
+        if (scope === 'free') q = q.is('current_responsible_id', null);
+        return q;
+      };
 
-    const totalActividades = count || 0;
-    const totalPaginas = Math.max(1, Math.ceil(totalActividades / REGISTROS_POR_PAGINA));
-    if (paginaInicial > totalPaginas && totalActividades > 0) {
-      return res.redirect(302, paginationUrl(req, totalPaginas));
+      if (!categoriaSeleccionada) {
+        const acumulado = new Map(CATEGORIAS_RESUMEN.map(c => [c.key, { ...c, total: 0 }]));
+        const TAMANO_BLOQUE = 1000;
+        let desdeBloque = 0;
+        while (true) {
+          const { data, error } = await configurarScope(
+            req.supabase.from('activities').select('id,catalog_category,current_responsible_id')
+          ).order('id', { ascending: true }).range(desdeBloque, desdeBloque + TAMANO_BLOQUE - 1);
+          if (error) throw error;
+          const bloque = data || [];
+          for (const act of bloque) {
+            const key = obtenerCategoriaPrincipal(act.catalog_category);
+            const item = acumulado.get(key);
+            if (item) item.total += 1;
+          }
+          if (bloque.length < TAMANO_BLOQUE) break;
+          desdeBloque += TAMANO_BLOQUE;
+        }
+        categoriasDesglose = [...acumulado.values()].filter(c => c.total > 0);
+      } else {
+        let consulta = req.supabase
+          .from('activities')
+          .select('*, current_responsible:profiles!activities_current_responsible_id_fkey(full_name,email)', { count: 'exact' });
+        consulta = configurarScope(consulta);
+        consulta = aplicarFiltroCategoria(consulta, categoriaSeleccionada);
+        const { data, count, error } = await consulta
+          .order('received_at', { ascending: true, nullsFirst: true })
+          .order('created_at', { ascending: true })
+          .range(desde, hasta);
+        if (error) throw error;
+        activities = data || [];
+        totalActividades = count || 0;
+        totalPaginas = Math.max(1, Math.ceil(totalActividades / REGISTROS_POR_PAGINA));
+        if (paginaInicial > totalPaginas && totalActividades > 0) {
+          const params = new URLSearchParams({ scope, category: categoriaSeleccionada, page: String(totalPaginas) });
+          return res.redirect(302, `${baseUrl(req)}?${params.toString()}`);
+        }
+        paginaActual = Math.min(paginaInicial, totalPaginas);
+        const inicioVentana = Math.max(1, Math.min(paginaActual - 2, totalPaginas - 4));
+        paginas = Array.from({ length: Math.min(5, totalPaginas) }, (_, i) => inicioVentana + i);
+      }
     }
-    const paginaActual = Math.min(paginaInicial, totalPaginas);
-    const inicioVentana = Math.max(1, Math.min(paginaActual - 2, totalPaginas - 4));
-    const paginas = Array.from({ length: Math.min(5, totalPaginas) }, (_, i) => inicioVentana + i);
-    const registrosActuales = activities || [];
+
+    const urlScope = value => `${baseUrl(req)}?scope=${encodeURIComponent(value)}`;
+    const urlCategoria = key => `${baseUrl(req)}?scope=${encodeURIComponent(scope)}&category=${encodeURIComponent(key)}`;
+    const paginationUrl = page => `${urlCategoria(categoriaSeleccionada)}&page=${page}`;
 
     return res.render('actividades/dashboard', renderData(req, {
       title: 'Panel operativo | Capturas',
-      activities: registrosActuales,
       resumenOperativo,
-      paginaActual,
-      totalPaginas,
+      scope,
+      categoriaSeleccionada,
+      categoriasDesglose,
+      activities,
       totalActividades,
-      registrosPorPagina: REGISTROS_POR_PAGINA,
-      desdeRegistro: totalActividades ? desde + 1 : 0,
-      hastaRegistro: Math.min(desde + registrosActuales.length, totalActividades),
+      totalPaginas,
+      paginaActual,
       paginas,
       tienePaginaAnterior: paginaActual > 1,
       tienePaginaSiguiente: paginaActual < totalPaginas,
       paginaAnterior: paginaActual - 1,
       paginaSiguiente: paginaActual + 1,
-      categoriaFiltro,
-      etiquetaFiltro,
-      periodoFiltro,
-      fechaFiltroHoy: rangoHoy?.fechaMexico || null,
-      urlHoy: construirUrlPeriodo(req, 'hoy'),
-      urlTodas: construirUrlPeriodo(req, 'todas'),
-      categoriasFiltro: CATEGORIAS_RESUMEN,
-      etiquetasFiltro: ETIQUETAS_RESUMEN
+      desdeRegistro: totalActividades ? desde + 1 : 0,
+      hastaRegistro: Math.min(desde + activities.length, totalActividades),
+      scopeLabel: scope === 'assigned' ? 'Pendientes asignados' : scope === 'free' ? 'Pendientes por asignar' : 'Total sin finalizar',
+      urlScope,
+      urlCategoria,
+      paginationUrl,
+      categoriasFiltro: CATEGORIAS_RESUMEN
     }));
   } catch (err) {
     console.error('ERROR PANEL OPERATIVO:', err);

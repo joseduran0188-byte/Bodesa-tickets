@@ -69,12 +69,6 @@ html(lang="es")
                                 i.fa-solid.fa-chart-line
                                 |  Métricas
 
-                        //- Exportar Excel para administrador y técnico
-                        if user.role === 'admin' || user.role === 'tecnico'
-                            a(href=dashboardUrl + '/exportar/excel')
-                                i.fa-solid.fa-file-excel
-                                |  Exportar Excel
-
                         //- Información del usuario
                         .user-info
                             span #{user.full_name || user.email}
